@@ -1485,21 +1485,50 @@ export default function VarianceInventoryPage() {
                   {unchanged} already match and stay as they are.
                 </p>
                 {summaryPreview.missing.length > 0 && (
-                  <p className="text-muted-foreground">
-                    {summaryPreview.missing.length} SKU{summaryPreview.missing.length === 1 ? "" : "s"} were not found and will be skipped.
-                  </p>
+                  <div className="space-y-1 text-muted-foreground">
+                    <p>
+                      {summaryPreview.missing.length} SKU{summaryPreview.missing.length === 1 ? "" : "s"} were not found and will be skipped.
+                    </p>
+                    <ul className="max-h-28 space-y-1 overflow-auto rounded-md border px-3 py-2 text-xs">
+                      {summaryPreview.missing.map((item) => (
+                        <li key={item.sku}>
+                          <span className="font-medium text-foreground">{item.sku}</span>
+                          {item.name ? ` — ${item.name}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 {summaryPreview.skipped.length > 0 && (
-                  <p className="text-muted-foreground">
-                    {summaryPreview.skipped.length} unlimited or archived product
-                    {summaryPreview.skipped.length === 1 ? "" : "s"} will be left unchanged.
-                  </p>
+                  <div className="space-y-1 text-muted-foreground">
+                    <p>
+                      {summaryPreview.skipped.length} unlimited or archived product
+                      {summaryPreview.skipped.length === 1 ? "" : "s"} will be left unchanged.
+                    </p>
+                    <ul className="max-h-28 space-y-1 overflow-auto rounded-md border px-3 py-2 text-xs">
+                      {summaryPreview.skipped.map((item) => (
+                        <li key={item.sku}>
+                          <span className="font-medium text-foreground">{item.sku}</span>
+                          {item.name ? ` — ${item.name}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 {summaryPreview.conflicts.length > 0 && (
-                  <p className="text-red-600">
-                    {summaryPreview.conflicts.length} SKU
-                    {summaryPreview.conflicts.length === 1 ? "" : "s"} listed more than once will be skipped.
-                  </p>
+                  <div className="space-y-1 text-red-600">
+                    <p>
+                      {summaryPreview.conflicts.length} SKU
+                      {summaryPreview.conflicts.length === 1 ? "" : "s"} listed more than once will be skipped.
+                    </p>
+                    <ul className="max-h-28 space-y-1 overflow-auto rounded-md border px-3 py-2 text-xs">
+                      {summaryPreview.conflicts.map((item) => (
+                        <li key={item.sku} className="font-medium">
+                          {item.sku}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 <Input
                   placeholder="Search name or SKU"
