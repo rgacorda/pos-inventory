@@ -6,6 +6,8 @@ export type PdfTextItem = {
   x: number;
   y: number;
   width: number;
+  /** Text height. The printed SKU is smaller than the product name. */
+  height?: number;
 };
 
 export type VarianceSummaryRow = {
@@ -16,6 +18,7 @@ export type VarianceSummaryRow = {
 
 const HEADER_NAMES = ['PRODUCT', 'STOCK AT COUNT', 'NEW STOCK', 'DIFFERENCE'] as const;
 const COUNT = /^\d+$/;
+const LINE_STEP = 13;
 const SKU_GAP = 26;
 
 type Header = { name: (typeof HEADER_NAMES)[number]; center: number };
@@ -49,6 +52,11 @@ function columnOf(item: PdfTextItem, headers: Header[]) {
   return best.name;
 }
 
+function lineHeight(line: PdfTextItem[]) {
+  const heights = line.map((item) => item.height ?? 0).filter((height) => height > 0);
+  return heights.length ? Math.max(...heights) : 0;
+}
+
 function lineText(line: PdfTextItem[], headers: Header[], column: Header['name']) {
   return line
     .filter((item) => columnOf(item, headers) === column)
@@ -71,7 +79,7 @@ export function rowsFromPdfPage(
   rows: VarianceSummaryRow[];
   headers?: Header[];
   /** Product-column lines above the first counted row, top to bottom. */
-  leading: string[];
+  leading: { text: string; height: number }[];
   /** Counted row whose SKU is printed at the top of the next page. */
   dangling?: { name: string; quantity: number };
 } {
@@ -106,7 +114,10 @@ export function rowsFromPdfPage(
             const gap = line[0].y - firstCountedY;
             return gap > 2 && gap <= SKU_GAP && Boolean(lineText(line, headers, 'PRODUCT'));
           })
-          .map((line) => lineText(line, headers, 'PRODUCT'));
+          .map((line) => ({
+            text: lineText(line, headers, 'PRODUCT'),
+            height: lineHeight(line),
+          }));
   let dangling: { name: string; quantity: number } | undefined;
 
   for (let index = 0; index < content.length; index += 1) {
@@ -116,16 +127,32 @@ export function rowsFromPdfPage(
     if (!COUNT.test(quantityText) || !name || name === 'PRODUCT') continue;
 
     const nameY = line[0].y;
-    const following = content.slice(index + 1).filter((candidate) => {
-      const gap = nameY - candidate[0].y;
-      if (gap <= 2 || gap > SKU_GAP) return false;
-      if (COUNT.test(lineText(candidate, headers, 'NEW STOCK'))) return false;
-      return Boolean(lineText(candidate, headers, 'PRODUCT'));
-    });
-    const skuLine = following.at(-1);
-    const sku = skuLine ? lineText(skuLine, headers, 'PRODUCT') : '';
+    const following: PdfTextItem[][] = [];
+    let cursorY = nameY;
+    for (const candidate of content.slice(index + 1)) {
+      const gap = cursorY - candidate[0].y;
+      if (gap > LINE_STEP) break;
+      const candidateName = lineText(candidate, headers, 'PRODUCT');
+      const candidateQuantity = lineText(candidate, headers, 'NEW STOCK');
+      if (candidateName && COUNT.test(candidateQuantity)) break;
+      if (candidateName) following.push(candidate);
+      cursorY = candidate[0].y;
+    }
+    const nameHeight = lineHeight(line);
+    const skuLines = nameHeight
+      ? following.filter((candidate) => {
+          const height = lineHeight(candidate);
+          return height > 0 && height < nameHeight * 0.95;
+        })
+      : [];
+    const skuParts = skuLines.length > 0 ? skuLines : following.slice(-1);
+    const sku = skuParts
+      .map((candidate) => lineText(candidate, headers, 'PRODUCT'))
+      .filter(Boolean)
+      .join(' ');
+    const firstSku = skuParts[0];
     const wraps = following
-      .slice(0, -1)
+      .filter((candidate) => !firstSku || candidate[0].y > firstSku[0].y)
       .map((candidate) => lineText(candidate, headers, 'PRODUCT'))
       .filter(Boolean);
     const fullName = wraps.length ? `${name} ${wraps.join(' ')}` : name;
@@ -189,14 +216,23 @@ export async function readVarianceSummaryPdf(buffer: Buffer) {
             x: item.transform[4],
             y: item.transform[5],
             width: item.width,
+            height: item.height,
           },
         ];
       });
       const parsed = rowsFromPdfPage(items, headers);
       headers = parsed.headers ?? headers;
       if (carried && parsed.leading.length > 0) {
-        const sku = parsed.leading.at(-1) ?? '';
-        const wrapped = parsed.leading.slice(0, -1).join(' ');
+        const tallest = Math.max(...parsed.leading.map((line) => line.height), 0);
+        const smaller = parsed.leading.filter(
+          (line) => line.height > 0 && line.height < tallest * 0.95,
+        );
+        const parts = smaller.length > 0 ? smaller : parsed.leading;
+        const sku = parts.map((line) => line.text).join(' ');
+        const wrapped = parsed.leading
+          .filter((line) => !parts.includes(line))
+          .map((line) => line.text)
+          .join(' ');
         if (sku) {
           rows.push({
             sku,

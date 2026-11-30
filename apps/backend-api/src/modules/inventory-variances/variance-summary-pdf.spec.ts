@@ -1,7 +1,7 @@
 import { rowsFromPdfPage } from './variance-summary-pdf';
 
-function item(str: string, x: number, y: number, width: number) {
-  return { str, x, y, width };
+function item(str: string, x: number, y: number, width: number, height?: number) {
+  return { str, x, y, width, height };
 }
 
 describe('variance summary PDF rows', () => {
@@ -34,6 +34,26 @@ describe('variance summary PDF rows', () => {
       { sku: 'NIS43', name: 'NISSIN RAMEN BEEF SPiCY 72/62G', quantity: 27 },
       { sku: 'CRE03Y', name: '7506 CREAM-O VANILLA PACK', quantity: 37 },
     ]);
+  });
+
+  it('joins a SKU that wraps onto a second line', () => {
+    const rows = rowsFromPdfPage([
+      ...header,
+      item('STING ENERGY DRINK', 39.6, 749.4, 120, 8.33),
+      item('321', 316.9, 749.4, 14, 8.33),
+      item('STRAWBERRY 290ML', 39.6, 739.7, 90, 8.33),
+      item('STING ENERGY DRINK STRAWBERRY', 39.6, 730.6, 140, 7.63),
+      item('290ML', 39.6, 722.3, 30, 7.63),
+      item('STIR FRY CHEESY SPICY', 39.6, 704.3, 110, 8.33),
+      item('4', 321.6, 704.3, 4.6, 8.33),
+      item('STIR1', 39.6, 695.3, 30, 7.63),
+    ]);
+
+    expect(rows.rows[0]).toEqual({
+      sku: 'STING ENERGY DRINK STRAWBERRY 290ML',
+      name: 'STING ENERGY DRINK STRAWBERRY 290ML',
+      quantity: 321,
+    });
   });
 
   it('uses the SKU under a wrapped product name', () => {
