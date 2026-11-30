@@ -21,6 +21,11 @@ import {
   businessTimeZone,
 } from '../financials/financials.range';
 import { UserRole } from '@pos/shared-types';
+import {
+  collapseSummaryRows,
+  readVarianceSummaryPdf,
+  VarianceSummaryRow,
+} from './variance-summary-pdf';
 
 const CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -650,5 +655,202 @@ export class InventoryVariancesService implements OnModuleInit {
       throw new BadRequestException('Only a pending count can be cleared');
     }
     await this.countsRepository.remove(count);
+  }
+
+  private async matchSummaryRows(
+    user: { organizationId?: string },
+    rows: VarianceSummaryRow[],
+  ) {
+    const organizationId = this.requireOrganization(user);
+    const collapsed = collapseSummaryRows(rows);
+    if (collapsed.rows.length === 0 && collapsed.conflicts.length === 0) {
+      throw new BadRequestException(
+        'No counted products were found in this PDF. Print the variance summary from this page and upload that file.',
+      );
+    }
+
+    const products = collapsed.rows.length
+      ? await this.productsRepository.find({
+          where: {
+            organizationId,
+            sku: In(collapsed.rows.map((row) => row.sku)),
+          },
+        })
+      : [];
+    const bySku = new Map(products.map((product) => [product.sku, product]));
+    const matched: {
+      sku: string;
+      name: string;
+      currentQuantity: number;
+      quantity: number;
+    }[] = [];
+    const missing: { sku: string; name: string; quantity: number }[] = [];
+    const skipped: {
+      sku: string;
+      name: string;
+      quantity: number;
+      reason: string;
+    }[] = [];
+
+    for (const row of collapsed.rows) {
+      const product = bySku.get(row.sku);
+      if (!product || product.deletedAt) {
+        missing.push({ sku: row.sku, name: row.name, quantity: row.quantity });
+        continue;
+      }
+      if (product.infiniteStock) {
+        skipped.push({
+          sku: row.sku,
+          name: row.name,
+          quantity: row.quantity,
+          reason: 'This product has unlimited stock, so its quantity cannot be set.',
+        });
+        continue;
+      }
+      matched.push({
+        sku: row.sku,
+        name: product.name,
+        currentQuantity: toStockUnits(product.stockQuantity),
+        quantity: row.quantity,
+      });
+    }
+    matched.sort((a, b) => a.name.localeCompare(b.name));
+    missing.sort((a, b) => a.name.localeCompare(b.name));
+    return {
+      matched,
+      missing,
+      skipped,
+      conflicts: collapsed.conflicts.map((sku) => ({ sku })),
+    };
+  }
+
+  async previewSummaryImport(
+    user: { organizationId?: string },
+    buffer: Buffer,
+  ) {
+    let rows: VarianceSummaryRow[];
+    try {
+      rows = await readVarianceSummaryPdf(buffer);
+    } catch {
+      throw new BadRequestException(
+        'Use the variance summary PDF printed from this page',
+      );
+    }
+    return this.matchSummaryRows(user, rows);
+  }
+
+  /**
+   * Sets each product's stock to the counted quantity from the summary.
+   * Pending counts for those products are cleared so they are not applied again.
+   */
+  async applySummaryImport(
+    user: { organizationId?: string; id: string },
+    items: { sku: string; quantity: number }[],
+  ) {
+    const organizationId = this.requireOrganization(user);
+    const collapsed = collapseSummaryRows(
+      items.map((item) => ({
+        sku: item.sku,
+        name: item.sku,
+        quantity: item.quantity,
+      })),
+    );
+    if (collapsed.conflicts.length > 0) {
+      throw new BadRequestException(
+        'A SKU is listed more than once with different quantities',
+      );
+    }
+    if (collapsed.rows.length === 0) {
+      throw new BadRequestException('No products to update');
+    }
+
+    const products = await this.productsRepository.find({
+      where: {
+        organizationId,
+        sku: In(collapsed.rows.map((row) => row.sku)),
+      },
+    });
+    const bySku = new Map(products.map((product) => [product.sku, product]));
+    const quantityByProductId = new Map<string, number>();
+    const missing: { sku: string; quantity: number }[] = [];
+    const skipped: { sku: string; quantity: number; reason: string }[] = [];
+    for (const row of collapsed.rows) {
+      const product = bySku.get(row.sku);
+      if (!product || product.deletedAt) {
+        missing.push({ sku: row.sku, quantity: row.quantity });
+        continue;
+      }
+      if (product.infiniteStock) {
+        skipped.push({
+          sku: row.sku,
+          quantity: row.quantity,
+          reason: 'This product has unlimited stock, so its quantity cannot be set.',
+        });
+        continue;
+      }
+      quantityByProductId.set(product.id, row.quantity);
+    }
+
+    const orderedIds = [...quantityByProductId.keys()].sort();
+    if (orderedIds.length === 0) {
+      return { updated: 0, unchanged: 0, missing, skipped };
+    }
+
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+    let updated = 0;
+    let unchanged = 0;
+    try {
+      for (const productId of orderedIds) {
+        const product = await queryRunner.manager
+          .createQueryBuilder(ProductEntity, 'product')
+          .setLock('pessimistic_write')
+          .where('product.id = :id', { id: productId })
+          .andWhere('product.organizationId = :organizationId', { organizationId })
+          .getOne();
+        if (!product || product.deletedAt || product.infiniteStock) continue;
+
+        const target = quantityByProductId.get(productId) ?? 0;
+        const live = Number(product.stockQuantity);
+        const current = toStockUnits(Number.isFinite(live) ? live : 0);
+        await queryRunner.manager.delete(InventoryVarianceCount, {
+          organizationId,
+          productId,
+          status: 'PENDING',
+        });
+        const adjustment = target - current;
+        if (adjustment !== 0) {
+          await adjustTrackedStock(
+            queryRunner.manager,
+            product.id,
+            adjustment,
+            organizationId,
+          );
+          await queryRunner.manager.save(
+            queryRunner.manager.create(InventoryVarianceCount, {
+              organizationId,
+              productId,
+              countedQuantity: target,
+              systemQuantity: current,
+              status: 'APPLIED' as const,
+              countedByUserId: user.id,
+              appliedByUserId: user.id,
+              appliedAt: new Date(),
+            }),
+          );
+          updated += 1;
+        } else {
+          unchanged += 1;
+        }
+      }
+      await queryRunner.commitTransaction();
+      return { updated, unchanged, missing, skipped };
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
   }
 }

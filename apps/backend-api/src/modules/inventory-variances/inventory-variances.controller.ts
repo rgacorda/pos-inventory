@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -8,8 +9,11 @@ import {
   Param,
   Post,
   Put,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
@@ -18,6 +22,7 @@ import { UserRole } from '@pos/shared-types';
 import { InventoryVariancesService } from './inventory-variances.service';
 import {
   ApplyInventoryVarianceDto,
+  ApplySummaryImportDto,
   SaveInventoryVarianceDto,
   UpdateVarianceWindowDto,
 } from './dto/inventory-variance.dto';
@@ -71,6 +76,37 @@ export class InventoryVariancesController {
   @Roles(UserRole.ADMIN)
   apply(@CurrentUser() user: any, @Body() dto: ApplyInventoryVarianceDto) {
     return this.inventoryVariancesService.apply(user, dto.productIds, dto.skipProductIds);
+  }
+
+  @Post('summary-import/preview')
+  @Roles(UserRole.ADMIN)
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 8 * 1024 * 1024 } }),
+  )
+  previewSummaryImport(
+    @CurrentUser() user: any,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    if (!file?.buffer?.length) {
+      throw new BadRequestException('Choose the variance summary PDF');
+    }
+    const isPdf =
+      file.mimetype === 'application/pdf' ||
+      file.originalname.toLowerCase().endsWith('.pdf') ||
+      file.buffer.subarray(0, 4).toString() === '%PDF';
+    if (!isPdf) {
+      throw new BadRequestException('Choose the variance summary PDF');
+    }
+    return this.inventoryVariancesService.previewSummaryImport(user, file.buffer);
+  }
+
+  @Post('summary-import')
+  @Roles(UserRole.ADMIN)
+  applySummaryImport(
+    @CurrentUser() user: any,
+    @Body() dto: ApplySummaryImportDto,
+  ) {
+    return this.inventoryVariancesService.applySummaryImport(user, dto.items);
   }
 
   @Delete(':id')

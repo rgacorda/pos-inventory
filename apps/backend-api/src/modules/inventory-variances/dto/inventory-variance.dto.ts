@@ -1,13 +1,18 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsDateString,
   IsInt,
   IsOptional,
+  IsString,
   IsUUID,
   Matches,
+  Max,
+  MaxLength,
   Min,
+  MinLength,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -50,6 +55,27 @@ export class UpdateVarianceWindowDto {
   @IsDateString({ strict: true })
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   endDate: string | null;
+}
+
+export class SummaryImportItemDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  sku: string;
+
+  @IsInt()
+  @Min(0)
+  @Max(1000000)
+  quantity: number;
+}
+
+export class ApplySummaryImportDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(5000)
+  @ValidateNested({ each: true })
+  @Type(() => SummaryImportItemDto)
+  items: SummaryImportItemDto[];
 }
 
 export class ApplyInventoryVarianceDto {

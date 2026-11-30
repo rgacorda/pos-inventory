@@ -740,6 +740,46 @@ class APIClient {
     await this.client.delete(`/inventory-variances/${id}`);
   }
 
+  async previewVarianceSummary(file: File) {
+    const formData = new FormData();
+    formData.append("file", file);
+    const response = await this.client.post(
+      "/inventory-variances/summary-import/preview",
+      formData,
+      {
+        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 60000,
+      },
+    );
+    return response.data as {
+      matched: {
+        sku: string;
+        name: string;
+        currentQuantity: number;
+        quantity: number;
+      }[];
+      missing: { sku: string; name: string; quantity: number }[];
+      skipped: { sku: string; name: string; quantity: number; reason: string }[];
+      conflicts: { sku: string }[];
+    };
+  }
+
+  async applyVarianceSummary(
+    items: { sku: string; quantity: number }[],
+  ) {
+    const response = await this.client.post(
+      "/inventory-variances/summary-import",
+      { items },
+      { timeout: 120000 },
+    );
+    return response.data as {
+      updated: number;
+      unchanged: number;
+      missing: { sku: string; quantity: number }[];
+      skipped: { sku: string; quantity: number; reason: string }[];
+    };
+  }
+
   // Upload API
   async uploadReceipt(file: File) {
     const formData = new FormData();

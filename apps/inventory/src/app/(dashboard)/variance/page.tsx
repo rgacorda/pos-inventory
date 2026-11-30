@@ -227,6 +227,12 @@ export default function VarianceInventoryPage() {
   const [applyIssues, setApplyIssues] = useState<VarianceIssue[]>([]);
   const [readyToUpdate, setReadyToUpdate] = useState(0);
   const [issueDialogOpen, setIssueDialogOpen] = useState(false);
+  const summaryFileRef = useRef<HTMLInputElement>(null);
+  const [summaryPreview, setSummaryPreview] = useState<Awaited<
+    ReturnType<typeof apiClient.previewVarianceSummary>
+  > | null>(null);
+  const [summarySearch, setSummarySearch] = useState("");
+  const [importingSummary, setImportingSummary] = useState(false);
   const [showIssuesOnly, setShowIssuesOnly] = useState(false);
   const [sortColumn, setSortColumn] = useState<SortColumn | null>(null);
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
@@ -714,6 +720,50 @@ export default function VarianceInventoryPage() {
     });
   }
 
+  async function handleSummaryFile(file: File) {
+    try {
+      setImportingSummary(true);
+      const preview = await apiClient.previewVarianceSummary(file);
+      if (preview.matched.length === 0) {
+        showErrorToast("No products in this PDF matched a SKU in the catalog");
+      }
+      setSummarySearch("");
+      setSummaryPreview(preview);
+    } catch (error) {
+      showErrorFromException(error, "Failed to read the variance PDF");
+    } finally {
+      setImportingSummary(false);
+    }
+  }
+
+  async function confirmSummaryImport() {
+    if (!summaryPreview) return;
+    const changes = summaryPreview.matched.filter(
+      (item) => item.currentQuantity !== item.quantity,
+    );
+    if (changes.length === 0) return;
+    try {
+      setImportingSummary(true);
+      const result = await apiClient.applyVarianceSummary(
+        changes.map((item) => ({
+          sku: item.sku,
+          quantity: item.quantity,
+        })),
+      );
+      setSummaryPreview(null);
+      await loadWorksheet({ quiet: true });
+      showSuccessToast(
+        result.updated === 1
+          ? "Set stock for 1 product"
+          : `Set stock for ${result.updated} products`,
+      );
+    } catch (error) {
+      showErrorFromException(error, "Failed to set stock from the PDF");
+    } finally {
+      setImportingSummary(false);
+    }
+  }
+
   function handlePrintSummary() {
     const lines = rows.flatMap((row) => {
       const newStock = displayedCount(row);
@@ -1071,6 +1121,25 @@ export default function VarianceInventoryPage() {
             </div>
             {isAdmin && (
               <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap">
+                <input
+                  ref={summaryFileRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) void handleSummaryFile(file);
+                  }}
+                />
+                <Button
+                  variant="outline"
+                  className="w-full sm:w-auto"
+                  onClick={() => summaryFileRef.current?.click()}
+                  disabled={importingSummary}
+                >
+                  Upload PDF
+                </Button>
                 <Button
                   variant="outline"
                   className="w-full sm:w-auto"
@@ -1382,6 +1451,129 @@ export default function VarianceInventoryPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <Dialog
+        open={summaryPreview !== null}
+        onOpenChange={(open) => {
+          if (!open && !importingSummary) setSummaryPreview(null);
+        }}
+      >
+        <DialogContent className="max-h-[90vh] overflow-hidden sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Review stock changes</DialogTitle>
+            <DialogDescription>
+              Nothing is saved until you choose Set stock. Cancel leaves every quantity as it is.
+            </DialogDescription>
+          </DialogHeader>
+          {summaryPreview && (() => {
+            const changes = summaryPreview.matched.filter(
+              (item) => item.currentQuantity !== item.quantity,
+            );
+            const unchanged = summaryPreview.matched.length - changes.length;
+            const query = summarySearch.trim().toLowerCase();
+            const visible = query
+              ? changes.filter(
+                  (item) =>
+                    item.name.toLowerCase().includes(query) ||
+                    item.sku.toLowerCase().includes(query),
+                )
+              : changes;
+            return (
+              <div className="space-y-3 text-sm">
+                <p>
+                  {changes.length} product{changes.length === 1 ? "" : "s"} will change.{" "}
+                  {unchanged} already match and stay as they are.
+                </p>
+                {summaryPreview.missing.length > 0 && (
+                  <p className="text-muted-foreground">
+                    {summaryPreview.missing.length} SKU{summaryPreview.missing.length === 1 ? "" : "s"} were not found and will be skipped.
+                  </p>
+                )}
+                {summaryPreview.skipped.length > 0 && (
+                  <p className="text-muted-foreground">
+                    {summaryPreview.skipped.length} unlimited or archived product
+                    {summaryPreview.skipped.length === 1 ? "" : "s"} will be left unchanged.
+                  </p>
+                )}
+                {summaryPreview.conflicts.length > 0 && (
+                  <p className="text-red-600">
+                    {summaryPreview.conflicts.length} SKU
+                    {summaryPreview.conflicts.length === 1 ? "" : "s"} listed more than once will be skipped.
+                  </p>
+                )}
+                <Input
+                  placeholder="Search name or SKU"
+                  value={summarySearch}
+                  onChange={(event) => setSummarySearch(event.target.value)}
+                />
+                <div className="max-h-[50vh] overflow-auto rounded-md border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Product</TableHead>
+                        <TableHead>SKU</TableHead>
+                        <TableHead className="text-right">On hand</TableHead>
+                        <TableHead className="text-right">New stock</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {visible.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={4} className="h-16 text-center text-muted-foreground">
+                            {changes.length === 0
+                              ? "Every matched product already has this quantity."
+                              : "No products match this search."}
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        visible.map((item) => (
+                          <TableRow key={item.sku}>
+                            <TableCell className="font-medium">{item.name}</TableCell>
+                            <TableCell className="text-muted-foreground">{item.sku}</TableCell>
+                            <TableCell className="text-right">{item.currentQuantity}</TableCell>
+                            <TableCell
+                              className={`text-right font-semibold ${
+                                item.quantity < item.currentQuantity
+                                  ? "text-red-600"
+                                  : "text-green-600"
+                              }`}
+                            >
+                              {item.quantity}
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+            );
+          })()}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSummaryPreview(null)}
+              disabled={importingSummary}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void confirmSummaryImport()}
+              disabled={
+                importingSummary ||
+                !summaryPreview ||
+                summaryPreview.matched.every(
+                  (item) => item.currentQuantity === item.quantity,
+                )
+              }
+            >
+              {importingSummary ? "Setting stock..." : "Set stock"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={issueDialogOpen} onOpenChange={setIssueDialogOpen}>
         <DialogContent className="sm:max-w-lg">
