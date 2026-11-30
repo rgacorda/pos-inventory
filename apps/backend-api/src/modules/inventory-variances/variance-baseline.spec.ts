@@ -13,6 +13,18 @@ describe('variance baseline while the store is open', () => {
     expect(resolvePendingBaseline(null, undefined, 26)).toBe(26);
   });
 
+  it('keeps a negative stock figure as the baseline', () => {
+    expect(resolvePendingBaseline(null, -4, 0)).toBe(-4);
+    expect(resolvePendingBaseline(null, undefined, -4)).toBe(-4);
+    expect(resolvePendingBaseline(-4, 0, 0)).toBe(-4);
+  });
+
+  it('lifts negative stock to the counted quantity', () => {
+    const baseline = resolvePendingBaseline(null, -4, -4);
+    const counted = 6;
+    expect(-4 + (counted - baseline)).toBe(6);
+  });
+
   it('applies the original difference after sales and a delivery', () => {
     const baseline = resolvePendingBaseline(null, 20, 20);
     const counted = 18;

@@ -49,9 +49,9 @@ export function resolvePendingBaseline(
     reportedBaseline !== null &&
     Number.isFinite(Number(reportedBaseline))
   ) {
-    return Math.max(0, toStockUnits(reportedBaseline));
+    return toStockUnits(reportedBaseline);
   }
-  return Math.max(0, toStockUnits(liveStock));
+  return toStockUnits(liveStock);
 }
 
 function isUniqueViolation(error: unknown) {
@@ -316,7 +316,7 @@ export class InventoryVariancesService implements OnModuleInit {
     }
     return {
       productId: product.id,
-      stockQuantity: Math.max(0, toStockUnits(product.stockQuantity)),
+      stockQuantity: toStockUnits(product.stockQuantity),
     };
   }
 

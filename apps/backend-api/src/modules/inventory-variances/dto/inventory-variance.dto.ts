@@ -21,12 +21,12 @@ export class VarianceCountItemDto {
   countedQuantity: number;
 
   /**
-   * Stock on screen when this count was entered. Stored only for a new count.
-   * A product that already has a pending count keeps its original baseline.
+   * Stock on screen when this count was entered, including a negative
+   * quantity. Stored only for a new count. A product that already has a
+   * pending count keeps its original baseline.
    */
   @IsOptional()
   @IsInt()
-  @Min(0)
   systemQuantity?: number;
 }
 
