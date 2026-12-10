@@ -37,6 +37,7 @@ import { Plus, Trash2, CreditCard, QrCode, Search, Eye, EyeOff, Ban, Delete, Arr
 import { useProducts, useTodaysOrders } from "@/hooks/useDatabase";
 import { LocalProduct, db, dbHelpers, ROUND_UP_AMOUNT_DUE_CHANGE_EVENT } from "@/lib/db";
 import { syncService, apiClient } from "@/lib/api-client";
+import { readStoredUser } from "@/lib/session-cashiers";
 import { useCart, OrderItem } from "@/contexts/cart-context";
 import { useRouter } from "next/navigation";
 import { v4 as uuidv4 } from "uuid";
@@ -49,6 +50,21 @@ import {
   buildSearchIndex,
   searchIndexedProducts,
 } from "@/lib/product-search";
+
+async function signedInCashier() {
+  if (!apiClient.getAccessToken()) return null;
+  let user = readStoredUser();
+  if (!user?.id || !user.name) {
+    try {
+      await apiClient.checkSession();
+    } catch {
+      // The sale can still be saved for the account already on this register.
+    }
+    user = readStoredUser();
+  }
+  if (!user?.id) return null;
+  return user;
+}
 
 export default function Page() {
   const router = useRouter();
@@ -883,10 +899,15 @@ export default function Page() {
 
     try {
       const terminalId = await dbHelpers.getTerminalId();
-      const user =
-        typeof window !== "undefined"
-          ? JSON.parse(localStorage.getItem("user") || "{}")
-          : {};
+      const user = await signedInCashier();
+
+      if (!user) {
+        showErrorToast("Sign in required", {
+          description: "Sign in with your account before completing a sale.",
+        });
+        router.push("/login");
+        return;
+      }
 
       if (!terminalId) {
         throw new Error("Terminal ID not set");
@@ -943,7 +964,7 @@ export default function Page() {
         posLocalId: orderPosLocalId,
         orderNumber,
         terminalId,
-        cashierId: user.id || undefined,
+        cashierId: user.id,
         cashierName: user.name || undefined,
         customerName: loyaltyCustomer ? loyaltyCustomer.name : customerName.trim() || undefined,
         customerAddress: customerAddress.trim() || undefined,
@@ -1015,15 +1036,11 @@ export default function Page() {
         }
       }
 
-      // Push the exchange order (and pull updated stock) without blocking the receipt
-      if (isExchange) {
-        void syncService.performSync();
-      }
+      // Upload this sale now. A missing session used to leave it pending until the next login.
+      void syncService.performSync();
 
       // Get terminal and user info
       const terminal = await dbHelpers.getTerminalId();
-      const userStr = localStorage.getItem("user");
-      const userData = userStr ? JSON.parse(userStr) : null;
 
       // Update local customer cache with new points balance
       if (loyaltyCustomer) {
@@ -1061,7 +1078,7 @@ export default function Page() {
         customerAddress: customerAddress.trim() || undefined,
         cashReceived: paymentMethod === PaymentMethod.CASH ? cashAmount : undefined,
         change: paymentMethod === PaymentMethod.CASH && change > 0 ? change : undefined,
-        cashierName: userData?.name || "Cashier",
+        cashierName: user.name || "Staff",
         terminalName: terminal || "TERMINAL-001",
         dateTime: now,
         exchangeRef: isExchange ? exchangeRef : undefined,

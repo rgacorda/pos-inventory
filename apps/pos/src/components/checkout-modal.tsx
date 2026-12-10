@@ -10,6 +10,7 @@ import {
   calculateOrderTotal,
 } from "@pos/shared-utils";
 import { PaymentMethod, OrderStatus, PaymentStatus } from "@pos/shared-types";
+import { readStoredUser } from "@/lib/session-cashiers";
 
 interface CheckoutModalProps {
   items: CartItem[];
@@ -89,16 +90,20 @@ export function CheckoutModal({
       const posLocalId = uuidv4();
       const now = new Date();
 
-      const cashierId =
-        (typeof window !== "undefined"
-          ? localStorage.getItem("userId")
-          : null) ?? "";
+      const cashier = readStoredUser();
+      if (!cashier?.id) {
+        alert("Sign in with your account before completing a sale.");
+        setIsProcessing(false);
+        return;
+      }
+      const cashierId = cashier.id;
 
       const order: Omit<LocalOrder, "id"> = {
         orderNumber: `ORD-${Date.now()}`,
         posLocalId,
         terminalId,
         cashierId,
+        cashierName: cashier.name || undefined,
         customerName: customerName.trim() || undefined,
         customerAddress: customerAddress.trim() || undefined,
         subtotal,

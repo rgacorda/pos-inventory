@@ -10,6 +10,8 @@ import type {
   AuthResponseDto,
   ExchangeOrderDto,
 } from "@pos/shared-types";
+import { readStoredUser, recordLoggedInCashier } from "./session-cashiers";
+
 
 class APIClient {
   private client: AxiosInstance;
@@ -27,6 +29,7 @@ class APIClient {
     // Request interceptor to add auth token
     this.client.interceptors.request.use(
       (config) => {
+        this.syncTokenFromStorage();
         if (this.accessToken) {
           config.headers.Authorization = `Bearer ${this.accessToken}`;
         }
@@ -59,33 +62,100 @@ class APIClient {
       },
     );
 
-    // Load token from localStorage on initialization
-    if (typeof window !== "undefined") {
-      this.accessToken = localStorage.getItem("accessToken");
-    }
+    this.syncTokenFromStorage();
   }
 
   setAccessToken(token: string | null) {
     this.accessToken = token;
-    if (typeof window !== "undefined") {
-      if (token) {
-        localStorage.setItem("accessToken", token);
-        // Set cookie for middleware access
-        document.cookie = `accessToken=${token}; path=/; max-age=${7 * 24 * 60 * 60}; SameSite=Lax`;
-      } else {
-        localStorage.removeItem("accessToken");
-        // Remove cookie
-        document.cookie =
-          "accessToken=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
-      }
-    }
+    this.writeStoredToken(token);
   }
 
   getAccessToken() {
+    this.syncTokenFromStorage();
     return this.accessToken;
   }
 
+  private readCookie(name: string) {
+    if (typeof document === "undefined") return null;
+    const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+    if (!match) return null;
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+
+  private writeAuthCookie(token: string | null) {
+    if (typeof document === "undefined") return;
+    if (!token) {
+      document.cookie = "accessToken=; path=/; max-age=0; SameSite=Lax";
+      return;
+    }
+    const secure = window.location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `accessToken=${encodeURIComponent(token)}; path=/; max-age=${7 * 24 * 60 * 60}; SameSite=Lax${secure}`;
+  }
+
+  private writeStoredToken(token: string | null) {
+    if (typeof window === "undefined") return;
+    try {
+      if (token) localStorage.setItem("accessToken", token);
+      else localStorage.removeItem("accessToken");
+    } catch {
+      // The cookie is what the middleware checks.
+    }
+    this.writeAuthCookie(token);
+  }
+
+  /**
+   * Memory, localStorage, and the cookie drift apart during a shift.
+   * Any one remaining copy is enough to keep uploading sales.
+   */
+  private syncTokenFromStorage() {
+    if (typeof window === "undefined") return;
+    let stored: string | null = null;
+    try {
+      stored = localStorage.getItem("accessToken");
+    } catch {
+      stored = null;
+    }
+    if (!stored) stored = this.readCookie("accessToken");
+    if (!stored) return;
+    const cookie = this.readCookie("accessToken");
+    if (stored !== this.accessToken || cookie !== stored) {
+      this.accessToken = stored;
+      this.writeStoredToken(stored);
+    }
+  }
+
+  private rememberUser(user?: {
+    id?: string;
+    email?: string;
+    name?: string;
+    role?: string;
+    organizationId?: string | null;
+    organizationName?: string;
+    mustChangePassword?: boolean;
+  }) {
+    if (!user?.id || typeof window === "undefined") return;
+    try {
+      localStorage.setItem("user", JSON.stringify(user));
+      if (user.organizationId) {
+        localStorage.setItem("organizationId", user.organizationId);
+      }
+      if (user.organizationName) {
+        localStorage.setItem("organizationName", user.organizationName);
+      }
+    } catch {
+      return;
+    }
+    if (user.name?.trim()) {
+      recordLoggedInCashier({ id: user.id, name: user.name.trim() });
+    }
+  }
+
   private isCurrentSession(error: { config?: { headers?: Record<string, unknown> } }) {
+    this.syncTokenFromStorage();
     const headers = error.config?.headers;
     const raw = headers?.Authorization ?? headers?.authorization;
     const failedToken = typeof raw === "string" ? raw : "";
@@ -96,7 +166,24 @@ class APIClient {
   }
 
   async checkSession() {
-    await this.client.get("/auth/session");
+    const response = await this.client.get<{
+      active: boolean;
+      accessToken?: string;
+      user?: {
+        id: string;
+        email: string;
+        name: string;
+        role: string;
+        organizationId: string | null;
+        organizationName?: string;
+        mustChangePassword: boolean;
+      };
+    }>("/auth/session");
+    if (response.data.accessToken) {
+      this.setAccessToken(response.data.accessToken);
+    }
+    this.rememberUser(response.data.user);
+    return response.data;
   }
 
   async login(credentials: LoginDto): Promise<AuthResponseDto> {
@@ -109,14 +196,12 @@ class APIClient {
   }
 
   logout() {
-    this.setAccessToken(null);
+    this.accessToken = null;
+    this.writeStoredToken(null);
     if (typeof window !== "undefined") {
       localStorage.removeItem("user");
       localStorage.removeItem("organizationId");
       localStorage.removeItem("organizationName");
-      // Clear cookie
-      document.cookie =
-        "accessToken=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
     }
   }
 
@@ -1036,7 +1121,29 @@ export class SyncService {
     return Math.round(amount * 100) / 100;
   }
 
+  private attachSignedInCashier(order: any) {
+    const cashier = readStoredUser();
+    if (!cashier?.id || !order) return;
+    const missingId = !order.cashierId;
+    const suppliedName =
+      typeof order.cashierName === "string" ? order.cashierName.trim() : "";
+    const placeholder =
+      !suppliedName || suppliedName.toLowerCase() === "cashier";
+    if (!missingId && !placeholder) return;
+    if (!missingId && order.cashierId !== cashier.id) return;
+
+    order.cashierId = order.cashierId || cashier.id;
+    if (placeholder && cashier.name) order.cashierName = cashier.name;
+    if (order.id) {
+      void db.orders.update(order.id, {
+        cashierId: order.cashierId,
+        cashierName: order.cashierName,
+      });
+    }
+  }
+
   private convertLocalOrderToDto(order: any): CreateOrderDto {
+    this.attachSignedInCashier(order);
     const items = Array.isArray(order.items) ? order.items : [];
     return {
       posLocalId: order.posLocalId,

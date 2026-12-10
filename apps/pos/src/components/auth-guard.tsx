@@ -1,57 +1,55 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { apiClient } from "@/lib/api-client";
+import { readStoredUser } from "@/lib/session-cashiers";
 import { UserRole } from "@pos/shared-types";
 
 export function AuthGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const [allowed, setAllowed] = useState(pathname === "/login");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    let cancelled = false;
+
+    const allow = (value: boolean) => {
+      if (!cancelled) setAllowed(value);
+    };
 
     const token = apiClient.getAccessToken();
-    const userStr = localStorage.getItem("user");
 
-    // If logged in and on login page, redirect to dashboard
     if (token && pathname === "/login") {
       router.push("/");
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
 
-    // If not on login page and no token, redirect to login
     if (!token && pathname !== "/login") {
+      allow(false);
       router.push("/login");
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
 
-    // If has token, validate user data
-    if (token && pathname !== "/login") {
-      try {
-        const user = userStr ? JSON.parse(userStr) : null;
-
-        // Block SUPER_ADMIN from accessing POS
-        if (user?.role === UserRole.SUPER_ADMIN) {
-          apiClient.logout();
-          router.push("/login");
-          return;
-        }
-
-        // Validate organization
-        if (user && !user.organizationId) {
-          console.error("User has no organization");
-          apiClient.logout();
-          router.push("/login");
-          return;
-        }
-      } catch (error) {
-        console.error("Invalid user data:", error);
-        apiClient.logout();
-        router.push("/login");
-      }
+    const user = readStoredUser();
+    if (user?.role === UserRole.SUPER_ADMIN || (user && !user.organizationId)) {
+      apiClient.logout();
+      allow(false);
+      router.push("/login");
+      return () => {
+        cancelled = true;
+      };
     }
+
+    allow(pathname === "/login" || !!token);
+    return () => {
+      cancelled = true;
+    };
   }, [pathname, router]);
 
   useEffect(() => {
@@ -59,12 +57,21 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
     if (!apiClient.getAccessToken() || pathname === "/login") return;
 
     const check = () => {
+      if (document.visibilityState === "hidden") return;
       apiClient.checkSession().catch(() => undefined);
     };
     check();
-    const intervalId = window.setInterval(check, 15000);
-    return () => window.clearInterval(intervalId);
+    const intervalId = window.setInterval(check, 60000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") check();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [pathname]);
 
+  if (!allowed && pathname !== "/login") return null;
   return <>{children}</>;
 }

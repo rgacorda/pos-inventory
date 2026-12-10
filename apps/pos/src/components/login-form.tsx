@@ -64,7 +64,7 @@ export function LoginForm({
         localStorage.setItem("user", JSON.stringify(response.user));
         recordLoggedInCashier({
           id: response.user.id,
-          name: response.user.name || "Cashier",
+          name: response.user.name,
         });
         localStorage.setItem("organizationId", response.user.organizationId);
         const organizationName =

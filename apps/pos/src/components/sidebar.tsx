@@ -84,10 +84,15 @@ export function Sidebar() {
   const [currentCashierId, setCurrentCashierId] = useState<string | null>(null);
 
   useEffect(() => {
-    const current = getCurrentCashier();
-    if (current) recordLoggedInCashier(current);
-    setCurrentCashierId(current?.id ?? null);
-    setLoggedInCashiers(getTodaysLoggedInCashiers());
+    const refreshCashiers = () => {
+      const current = getCurrentCashier();
+      if (current) recordLoggedInCashier(current);
+      setCurrentCashierId(current?.id ?? null);
+      setLoggedInCashiers(getTodaysLoggedInCashiers());
+    };
+    refreshCashiers();
+    const interval = setInterval(refreshCashiers, 10000);
+    return () => clearInterval(interval);
   }, []);
 
   const salesByCashier = useMemo(() => {
@@ -101,7 +106,7 @@ export function Sidebar() {
       if (order.status === OrderStatus.VOID) continue;
       const id = order.cashierId || "unknown";
       const existing = byId.get(id);
-      const name = existing?.name || order.cashierName || "Cashier";
+      const name = existing?.name || order.cashierName || "Unknown";
       byId.set(id, {
         id,
         name,

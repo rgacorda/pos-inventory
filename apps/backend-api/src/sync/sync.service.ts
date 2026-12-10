@@ -237,7 +237,30 @@ export class SyncService {
             cashierUuid = undefined;
           }
         }
-        const cashierName = cashierRecord?.name ?? orderDto.cashierName;
+        // A sale rung with nobody signed in still belongs to the account
+        // uploading it. A missing cashier used to leave the row unnamed, and
+        // the register showed a person called "Cashier" who is not in the org.
+        if (!cashierUuid && !orderDto.cashierId && (user?.id || user?.userId)) {
+          const authUserId = user.id || user.userId;
+          cashierRecord = await queryRunner.manager.findOne(UserEntity, {
+            where: { id: authUserId },
+          });
+          if (
+            cashierRecord &&
+            (!user.organizationId ||
+              cashierRecord.organizationId === user.organizationId)
+          ) {
+            cashierUuid = cashierRecord.id;
+          } else {
+            cashierRecord = null;
+          }
+        }
+        const suppliedName = orderDto.cashierName?.trim();
+        const cashierName =
+          cashierRecord?.name ??
+          (suppliedName && suppliedName.toLowerCase() !== 'cashier'
+            ? suppliedName
+            : undefined);
 
         // Generate order number
         const orderNumber = await this.generateOrderNumber();
