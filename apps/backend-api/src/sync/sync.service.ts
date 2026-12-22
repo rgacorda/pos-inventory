@@ -52,6 +52,28 @@ import {
   toCatalogProduct,
 } from './catalog';
 
+/**
+ * How far the register's clock is behind the server's, in milliseconds.
+ * Null for registers that do not send their time yet.
+ */
+export function registerClockOffset(
+  sentAt: Date | string | undefined,
+  receivedAt: Date,
+): number | null {
+  const sent = sentAt ? new Date(sentAt).getTime() : NaN;
+  return Number.isNaN(sent) ? null : receivedAt.getTime() - sent;
+}
+
+/** When a sale happened by the server's clock, or null when unknown. */
+export function serverTimeOf(
+  registerTime: Date | string | undefined,
+  clockOffset: number | null,
+): Date | null {
+  const time = registerTime ? new Date(registerTime).getTime() : NaN;
+  if (clockOffset === null || Number.isNaN(time)) return null;
+  return new Date(Math.min(Date.now(), time + clockOffset));
+}
+
 @Injectable()
 export class SyncService {
   private readonly logger = new Logger(SyncService.name);
@@ -85,6 +107,7 @@ export class SyncService {
     );
 
     const syncedAt = new Date();
+    const clockOffset = registerClockOffset(syncRequest.sentAt, syncedAt);
     const orderResults: SyncResultDto[] = [];
     const paymentResults: SyncResultDto[] = [];
 
@@ -98,7 +121,7 @@ export class SyncService {
       for (let i = 0; i < orders.length; i += ORDER_PARALLEL) {
         const batch = orders.slice(i, i + ORDER_PARALLEL);
         const results = await Promise.all(
-          batch.map((dto) => this.processOrder(dto, user)),
+          batch.map((dto) => this.processOrder(dto, user, clockOffset)),
         );
         orderResults.push(...results);
       }
@@ -142,13 +165,18 @@ export class SyncService {
 
   private async processOrder(
     orderDto: CreateOrderDto,
-    user?: any,
+    user: any,
+    clockOffset: number | null,
   ): Promise<SyncResultDto> {
     const maxAttempts = 3;
     let lastResult: SyncResultDto | undefined;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      lastResult = await this.processOrderAttempt(orderDto, user);
+      lastResult = await this.processOrderAttempt(
+        orderDto,
+        user,
+        clockOffset,
+      );
       const retry =
         lastResult.status === 'ERROR' &&
         attempt < maxAttempts &&
@@ -178,7 +206,8 @@ export class SyncService {
 
   private async processOrderAttempt(
     orderDto: CreateOrderDto,
-    user?: any,
+    user: any,
+    clockOffset: number | null,
   ): Promise<SyncResultDto> {
     try {
       // Check for duplicate using posLocalId (idempotent)
@@ -311,6 +340,7 @@ export class SyncService {
           orderDto.posLocalId,
           'order',
         );
+        const happenedAt = serverTimeOf(orderDto.completedAt, clockOffset);
 
         // Resolve the original sale before inserting the exchange order so we
         // can store the server-side orderNumber as exchangeRef (Inventory
@@ -412,6 +442,7 @@ export class SyncService {
               lockedOriginal,
               stampedReturns,
               { id: user?.id, name: cashierName ?? user?.name },
+              happenedAt,
             );
           } else if (lockedOriginal?.status === OrderStatus.VOID) {
             this.logger.warn(
@@ -458,6 +489,7 @@ export class SyncService {
           queryRunner.manager,
           items,
           savedOrder.organizationId,
+          happenedAt,
         );
         await queryRunner.manager.save(OrderItemEntity, items);
         if (shortages.length > 0) {
@@ -474,6 +506,9 @@ export class SyncService {
               cashierName: cashierName ?? null,
               soldAt: completedAt,
               openQuantity: shortage.shortageQuantity,
+              // After the product was locked, so it sorts after any count
+              // this sale had to wait for.
+              createdAt: () => 'clock_timestamp()',
             })),
           );
         }

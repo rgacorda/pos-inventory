@@ -14,10 +14,15 @@ export type VarianceSummaryRow = {
   sku: string;
   name: string;
   quantity: number;
+  /** System stock printed next to the count. Null when it cannot be read. */
+  stockAtCount: number | null;
 };
 
 const HEADER_NAMES = ['PRODUCT', 'STOCK AT COUNT', 'NEW STOCK', 'DIFFERENCE'] as const;
 const COUNT = /^\d+$/;
+const STOCK = /^-?\d+$/;
+const PRINT_REFERENCE =
+  /Print reference\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)/;
 const LINE_STEP = 13;
 const SKU_GAP = 26;
 
@@ -81,7 +86,7 @@ export function rowsFromPdfPage(
   /** Product-column lines above the first counted row, top to bottom. */
   leading: { text: string; height: number }[];
   /** Counted row whose SKU is printed at the top of the next page. */
-  dangling?: { name: string; quantity: number };
+  dangling?: Omit<VarianceSummaryRow, 'sku'>;
 } {
   const lines = clusterLines(items.filter((item) => item.str.trim()));
   const headerLine = lines.find((line) =>
@@ -118,7 +123,7 @@ export function rowsFromPdfPage(
             text: lineText(line, headers, 'PRODUCT'),
             height: lineHeight(line),
           }));
-  let dangling: { name: string; quantity: number } | undefined;
+  let dangling: Omit<VarianceSummaryRow, 'sku'> | undefined;
 
   for (let index = 0; index < content.length; index += 1) {
     const line = content[index];
@@ -126,6 +131,8 @@ export function rowsFromPdfPage(
     const name = lineText(line, headers, 'PRODUCT');
     if (!COUNT.test(quantityText) || !name || name === 'PRODUCT') continue;
 
+    const stockText = lineText(line, headers, 'STOCK AT COUNT');
+    const stockAtCount = STOCK.test(stockText) ? Number(stockText) : null;
     const nameY = line[0].y;
     const following: PdfTextItem[][] = [];
     let cursorY = nameY;
@@ -162,11 +169,20 @@ export function rowsFromPdfPage(
         return gap > 2 && COUNT.test(lineText(candidate, headers, 'NEW STOCK'));
       });
       if (!laterCounted) {
-        dangling = { name: fullName, quantity: Number(quantityText) };
+        dangling = {
+          name: fullName,
+          quantity: Number(quantityText),
+          stockAtCount,
+        };
       }
       continue;
     }
-    rows.push({ sku, name: fullName, quantity: Number(quantityText) });
+    rows.push({
+      sku,
+      name: fullName,
+      quantity: Number(quantityText),
+      stockAtCount,
+    });
   }
   return { rows, headers, leading, dangling };
 }
@@ -182,7 +198,12 @@ export function collapseSummaryRows(rows: VarianceSummaryRow[]) {
       bySku.set(sku, { ...row, sku });
       continue;
     }
-    if (current.quantity !== row.quantity) conflicts.add(sku);
+    if (
+      current.quantity !== row.quantity ||
+      current.stockAtCount !== row.stockAtCount
+    ) {
+      conflicts.add(sku);
+    }
   }
   for (const sku of conflicts) bySku.delete(sku);
   return {
@@ -191,7 +212,15 @@ export function collapseSummaryRows(rows: VarianceSummaryRow[]) {
   };
 }
 
-export async function readVarianceSummaryPdf(buffer: Buffer) {
+/** The print time written on the page. */
+export function printReference(text: string): Date | null {
+  const found = PRINT_REFERENCE.exec(text);
+  return found ? new Date(found[1]) : null;
+}
+
+export async function readVarianceSummaryPdf(
+  buffer: Buffer,
+): Promise<{ rows: VarianceSummaryRow[]; printedAt: Date | null }> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const nodeRequire = createRequire(__filename);
   pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(
@@ -204,7 +233,8 @@ export async function readVarianceSummaryPdf(buffer: Buffer) {
   try {
     const rows: VarianceSummaryRow[] = [];
     let headers: Header[] | undefined;
-    let carried: { name: string; quantity: number } | undefined;
+    let carried: Omit<VarianceSummaryRow, 'sku'> | undefined;
+    let printedAt: Date | null = null;
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
       const page = await document.getPage(pageNumber);
       const content = await page.getTextContent();
@@ -220,6 +250,7 @@ export async function readVarianceSummaryPdf(buffer: Buffer) {
           },
         ];
       });
+      printedAt ??= printReference(items.map((item) => item.str).join(''));
       const parsed = rowsFromPdfPage(items, headers);
       headers = parsed.headers ?? headers;
       if (carried && parsed.leading.length > 0) {
@@ -238,13 +269,21 @@ export async function readVarianceSummaryPdf(buffer: Buffer) {
             sku,
             name: wrapped ? `${carried.name} ${wrapped}` : carried.name,
             quantity: carried.quantity,
+            stockAtCount: carried.stockAtCount,
           });
         }
       }
       carried = parsed.dangling;
       rows.push(...parsed.rows);
     }
-    return rows;
+    if (!printedAt) {
+      // PDFs printed before the reference was added still carry the time the
+      // browser made them.
+      const { info } = await document.getMetadata();
+      const created = (info as { CreationDate?: string }).CreationDate;
+      printedAt = created ? pdfjs.PDFDateString.toDateObject(created) : null;
+    }
+    return { rows, printedAt };
   } finally {
     await document.destroy();
   }

@@ -208,7 +208,8 @@ class APIClient {
   async sync(syncRequest: SyncRequestDto): Promise<SyncResponseDto> {
     const response = await this.client.post<SyncResponseDto>(
       "/pos/sync",
-      syncRequest,
+      // Lets the server place sales in time even when this clock is wrong.
+      { ...syncRequest, sentAt: new Date() },
     );
     return response.data;
   }

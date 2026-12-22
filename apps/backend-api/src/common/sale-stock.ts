@@ -1,8 +1,9 @@
-import { EntityManager } from 'typeorm';
+import { EntityManager, MoreThan } from 'typeorm';
 import {
   InventoryShortage,
   ShortageActivity,
 } from '../entities/inventory-shortage.entity';
+import { InventoryVarianceCount } from '../entities/inventory-variance-count.entity';
 import { OrderItemEntity } from '../entities/order-item.entity';
 import { ProductEntity } from '../entities/product.entity';
 import { adjustTrackedStock, sumStockByProduct } from './stock-quantity';
@@ -53,6 +54,43 @@ function isCatalogLine(line: { productId?: string | null }) {
   return !!line.productId && !line.productId.startsWith('manual-');
 }
 
+/**
+ * The first count taken after `at`. Its shelf already showed anything sold or
+ * returned by then, so an upload that arrives late must not count it again.
+ * The caller holds the product lock.
+ */
+async function countTakenAfter(
+  manager: EntityManager,
+  organizationId: string | null | undefined,
+  productId: string,
+  at: Date | null | undefined,
+) {
+  if (!at || !organizationId) return null;
+  return manager.findOne(InventoryVarianceCount, {
+    where: { organizationId, productId, countedAt: MoreThan(at) },
+    order: { countedAt: 'ASC' },
+    lock: { mode: 'pessimistic_write' },
+  });
+}
+
+/** Units still open on shortages recorded after `at`. */
+export async function shortUnitsSince(
+  manager: EntityManager,
+  organizationId: string,
+  productId: string,
+  at: Date,
+): Promise<number> {
+  // Compared in the database: createdAt has no time zone of its own.
+  const [row] = await manager.query(
+    `SELECT COALESCE(SUM("openQuantity"), 0)::int AS units
+     FROM inventory_shortages
+     WHERE "organizationId" = $1 AND "productId" = $2
+       AND "createdAt" > $3::timestamptz`,
+    [organizationId, productId, at.toISOString()],
+  );
+  return row.units;
+}
+
 export type SaleShortage = Pick<
   InventoryShortage,
   | 'productId'
@@ -70,11 +108,16 @@ export type SaleShortage = Pick<
  * amount taken on each line, and returns what was short. Product rows are
  * locked in id order, so registers selling the same product queue up and
  * the second one sees what the first left behind.
+ *
+ * `soldAt` is when the sale happened by the server's clock, or null when that
+ * is not known. If the product was counted between the sale and now, the
+ * count is corrected so the units are not taken off twice.
  */
 export async function takeSaleStock(
   manager: EntityManager,
   items: OrderItemEntity[],
   organizationId: string | null | undefined,
+  soldAt?: Date | null,
 ): Promise<SaleShortage[]> {
   for (const item of items) item.stockDeducted = 0;
 
@@ -85,6 +128,23 @@ export async function takeSaleStock(
     if (!product || product.infiniteStock) continue;
 
     const quantity = totals.get(productId) || 0;
+    const count = await countTakenAfter(
+      manager,
+      organizationId,
+      productId,
+      soldAt,
+    );
+    if (count) {
+      count.systemQuantity -= quantity;
+      await manager.save(count);
+      if (count.status === 'APPLIED') {
+        // The count already took these units off as part of its difference.
+        for (const item of items) {
+          if (item.productId === productId) item.stockDeducted = item.quantity;
+        }
+        continue;
+      }
+    }
     const { available, deducted, shortage } = splitSaleQuantity(
       product.stockQuantity,
       quantity,
@@ -122,12 +182,15 @@ export async function takeSaleStock(
  * the rest is added. Lines that took no stock at all (a draft, or a product
  * that was unlimited when sold) add nothing. Lines saved before
  * stockDeducted existed took their full quantity.
+ *
+ * `returnedAt` works like `soldAt` in takeSaleStock.
  */
 export async function returnSaleStock(
   manager: EntityManager,
   order: { id: string; organizationId?: string | null },
   returned: Array<{ productId?: string | null; quantity?: unknown }>,
   actor?: StockActor | null,
+  returnedAt?: Date | null,
 ): Promise<number> {
   const totals = sumStockByProduct(returned.filter(isCatalogLine));
   if (totals.size === 0) return 0;
@@ -150,7 +213,35 @@ export async function returnSaleStock(
     );
     if (!shortage && !tookStock) continue;
 
+    const count = await countTakenAfter(
+      manager,
+      order.organizationId,
+      productId,
+      returnedAt,
+    );
+    if (count?.status === 'APPLIED') {
+      // These units were on the shelf when it was counted.
+      count.systemQuantity += quantity;
+      await manager.save(count);
+      continue;
+    }
+
     const cancelled = Math.min(quantity, shortage?.openQuantity ?? 0);
+    if (count) {
+      // Applying the count takes off units short since it was taken. Those
+      // cancelled here are no longer part of that.
+      const [recorded] = shortage
+        ? await manager.query(
+            `SELECT "createdAt" > $2::timestamptz AS "afterCount"
+             FROM inventory_shortages WHERE id = $1`,
+            [shortage.id, count.countedAt.toISOString()],
+          )
+        : [];
+      count.systemQuantity += recorded?.afterCount
+        ? quantity
+        : quantity - cancelled;
+      await manager.save(count);
+    }
     if (shortage && cancelled > 0) {
       shortage.openQuantity -= cancelled;
       if (shortage.openQuantity === 0) {
@@ -191,6 +282,9 @@ export async function settleShortagesByCount(
   countTakenAt: Date | null,
   actor?: StockActor | null,
 ): Promise<number> {
+  const soldAfterCount = countTakenAt
+    ? await shortUnitsSince(manager, organizationId, productId, countTakenAt)
+    : 0;
   const open = await manager
     .createQueryBuilder(InventoryShortage, 'shortage')
     .setLock('pessimistic_write')
@@ -198,11 +292,7 @@ export async function settleShortagesByCount(
     .andWhere('shortage.productId = :productId', { productId })
     .andWhere('shortage.openQuantity > 0')
     .getMany();
-  let soldAfterCount = 0;
   for (const shortage of open) {
-    if (countTakenAt && shortage.createdAt > countTakenAt) {
-      soldAfterCount += shortage.openQuantity;
-    }
     shortage.activity = [
       ...shortage.activity,
       shortageActivity(

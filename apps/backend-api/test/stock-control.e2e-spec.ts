@@ -122,7 +122,12 @@ suite('stock control (e2e)', () => {
 
   async function sync(...orders: object[]) {
     const response = await as('CASHIER')
-      .post('/pos/sync', { terminalId: 'T-TEST', orders, payments: [] })
+      .post('/pos/sync', {
+        terminalId: 'T-TEST',
+        orders,
+        payments: [],
+        sentAt: new Date(),
+      })
       .expect(200);
     return response.body.results.orders as Array<{
       status: string;
@@ -197,6 +202,7 @@ suite('stock control (e2e)', () => {
       DROP TABLE inventory_shortages;
       ALTER TABLE inventory_deliveries DROP COLUMN "clientRequestId";
       ALTER TABLE inventory_returns DROP COLUMN "clientRequestId";
+      ALTER TABLE inventory_variance_counts DROP COLUMN "countedAt";
       DELETE FROM migrations;
     `);
     await addProduct(-3, { id: legacyId });
@@ -239,7 +245,7 @@ suite('stock control (e2e)', () => {
       const mine = log.upQueries
         .map((entry) => entry.query)
         .filter((sql) =>
-          /inventory_shortages|stockDeducted|stock_non_negative|client_?request/i.test(
+          /inventory_shortages|stockDeducted|stock_non_negative|client_?request|countedAt/i.test(
             sql,
           ),
         );
@@ -575,6 +581,247 @@ suite('stock control (e2e)', () => {
       await applyCount(id);
       expect(await stockOf(id)).toBe(0);
     });
+
+    it('starts over when a product is counted again', async () => {
+      const id = await addProduct(10);
+      await count(id, 8, 10);
+      await sell([[id, 2]]);
+      await count(id, 6, 8);
+      await applyCount(id);
+      expect(await stockOf(id)).toBe(6);
+    });
+
+    const minutesAgo = (minutes: number) => ({
+      completedAt: new Date(Date.now() - minutes * 60_000).toISOString(),
+    });
+
+    it('does not take off an offline sale made before the count', async () => {
+      const id = await addProduct(10);
+      const offline = sale([[id, 2]], minutesAgo(5));
+      await count(id, 8, 10);
+      const [{ serverId }] = await sync(offline);
+      expect(await stockOf(id)).toBe(8);
+      await applyCount(id);
+      expect(await stockOf(id)).toBe(8);
+      await as('ADMIN').post(`/orders/${serverId}/void`).expect(201);
+      expect(await stockOf(id)).toBe(10);
+    });
+
+    it('does the same when the count was already applied', async () => {
+      const id = await addProduct(10);
+      const offline = sale([[id, 2]], minutesAgo(5));
+      await count(id, 8, 10);
+      await applyCount(id);
+      const [{ serverId }] = await sync(offline);
+      expect(await stockOf(id)).toBe(8);
+      await as('ADMIN').post(`/orders/${serverId}/void`).expect(201);
+      expect(await stockOf(id)).toBe(10);
+    });
+
+    it('still takes off sales from registers that send no clock', async () => {
+      const id = await addProduct(10);
+      await count(id, 10, 10);
+      await as('CASHIER')
+        .post('/pos/sync', {
+          terminalId: 'T-TEST',
+          orders: [sale([[id, 2]], minutesAgo(5))],
+          payments: [],
+        })
+        .expect(200);
+      await applyCount(id);
+      expect(await stockOf(id)).toBe(8);
+    });
+
+    const serverTime = async (): Promise<string> =>
+      (await as('ADMIN').get('/inventory-variances/window').expect(200)).body
+        .serverTime;
+    const importPdf = async (
+      id: string,
+      quantity: number,
+      stockAtCount: number,
+      printedAt: string,
+    ) =>
+      (
+        await as('ADMIN')
+          .post('/inventory-variances/summary-import', {
+            items: [{ sku: `SKU-${id.slice(0, 8)}`, quantity, stockAtCount }],
+            printedAt,
+          })
+          .expect(201)
+      ).body;
+
+    it('keeps sales and deliveries made after a PDF was printed, once', async () => {
+      const id = await addProduct(12);
+      await count(id, 10, 12);
+      const printedAt = await serverTime();
+      await sell([[id, 2]]);
+      await as('ADMIN')
+        .post('/inventory-deliveries', delivery([[id, 5]]))
+        .expect(201);
+      const results = await Promise.all(
+        [1, 2, 3].map(() => importPdf(id, 10, 12, printedAt)),
+      );
+      expect(results.map((entry) => entry.updated).sort()).toEqual([0, 0, 1]);
+      expect(await stockOf(id)).toBe(13);
+    });
+
+    it('works from the PDF alone when the saved count is gone', async () => {
+      const id = await addProduct(12);
+      const printedAt = await serverTime();
+      await sell([[id, 2]]);
+      await importPdf(id, 10, 12, printedAt);
+      await importPdf(id, 10, 12, printedAt);
+      expect(await stockOf(id)).toBe(8);
+    });
+
+    it('ignores a PDF whose count was applied or replaced', async () => {
+      const id = await addProduct(12);
+      await count(id, 10, 12);
+      const printedAt = await serverTime();
+      await applyCount(id);
+      expect((await importPdf(id, 10, 12, printedAt)).skipped).toHaveLength(1);
+      expect(await stockOf(id)).toBe(10);
+
+      const second = await serverTime();
+      await count(id, 7, 10);
+      expect((await importPdf(id, 9, 10, second)).skipped).toHaveLength(1);
+      await applyCount(id);
+      expect(await stockOf(id)).toBe(7);
+    });
+
+    it('refuses an import from a page that does not send the print time', () =>
+      as('ADMIN')
+        .post('/inventory-variances/summary-import', {
+          items: [{ sku: 'X', quantity: 1 }],
+        })
+        .expect(400));
+
+    /**
+     * Plays a trading day while tracking what is really on the shelf.
+     * Registers go offline, their clocks are wrong, and uploads arrive late
+     * and out of order. Once everything is uploaded and a count was applied,
+     * stock less any open shortage has to equal the shelf.
+     */
+    it.each([1, 2, 3, 4, 5, 6])(
+      'ends at the real shelf after a day of trading (seed %i)',
+      async (seed) => {
+        let state = seed * 7919;
+        const random = (n: number) => {
+          state = (state * 1103515245 + 12345) % 2147483648;
+          return Math.floor((state / 2147483648) * n);
+        };
+        const pause = () => new Promise((done) => setTimeout(done, 25));
+        const system = 20 + random(20);
+        const id = await addProduct(system);
+        let shelf = system + random(30) - 5;
+        const registers = [0, 1, 2].map(() => ({
+          clock: (random(1200) - 600) * 1000,
+          waiting: [] as Array<Record<string, any>>,
+        }));
+        const sold: Array<{ local: string; quantity: number }> = [];
+        const synced = new Map<string, string>();
+        const log: string[] = [];
+        const upload = async (register: (typeof registers)[number]) => {
+          const orders = register.waiting.splice(0);
+          if (orders.length === 0) return;
+          const response = await as('CASHIER')
+            .post('/pos/sync', {
+              terminalId: 'T-TEST',
+              orders,
+              payments: [],
+              sentAt: new Date(Date.now() + register.clock),
+            })
+            .expect(200);
+          for (const row of response.body.results.orders) {
+            if (row.status === 'SUCCESS') {
+              synced.set(row.posLocalId, row.serverId);
+            } else {
+              const order = orders.find((o) => o.posLocalId === row.posLocalId);
+              expect(row.message).toContain('WAITING');
+              register.waiting.push(order!);
+            }
+          }
+          log.push(`upload ${orders.length}`);
+        };
+        let counted = false;
+
+        for (let step = 0; step < 60; step++) {
+          await pause();
+          const register = registers[random(3)];
+          const time = {
+            completedAt: new Date(Date.now() + register.clock).toISOString(),
+          };
+          const kind = random(100);
+          if (kind < 45 && shelf > 0) {
+            const quantity = 1 + random(Math.min(4, shelf));
+            shelf -= quantity;
+            const order = sale([[id, quantity]], time);
+            sold.push({ local: order.posLocalId, quantity });
+            register.waiting.push(order);
+            log.push(`sell ${quantity}`);
+            if (random(2) === 0) await upload(register);
+          } else if (kind < 52 && sold.length > 0) {
+            // Bring back the whole sale for nothing in return.
+            const [back] = sold.splice(random(sold.length), 1);
+            shelf += back.quantity;
+            register.waiting.push(
+              sale([], {
+                ...time,
+                exchangeRef: back.local,
+                originalPosLocalId: back.local,
+                returnedItems: [{ productId: id, quantity: back.quantity }],
+              }),
+            );
+            log.push(`exchange ${back.quantity}`);
+          } else if (kind < 60) {
+            const index = sold.findIndex((entry) => synced.has(entry.local));
+            if (index >= 0) {
+              const [back] = sold.splice(index, 1);
+              shelf += back.quantity;
+              await as('ADMIN')
+                .post(`/orders/${synced.get(back.local)}/void`)
+                .expect(201);
+              log.push(`void ${back.quantity}`);
+            }
+          } else if (kind < 70) {
+            const quantity = 1 + random(15);
+            shelf += quantity;
+            await as('ADMIN')
+              .post('/inventory-deliveries', delivery([[id, quantity]]))
+              .expect(201);
+            log.push(`deliver ${quantity}`);
+          } else if (kind < 82) {
+            await count(id, shelf, await stockOf(id));
+            counted = true;
+            log.push(`count ${shelf}`);
+          } else if (kind < 88 && counted) {
+            await as('ADMIN').post('/inventory-variances/apply', {
+              productIds: [id],
+            });
+            log.push(`apply -> ${await stockOf(id)}, shelf ${shelf}`);
+          } else {
+            await upload(register);
+          }
+        }
+        await pause();
+        await count(id, shelf, await stockOf(id));
+        log.push(`last count ${shelf}`);
+        if (seed % 2 === 0) await applyCount(id);
+        for (let round = 0; round < 3; round++) {
+          for (const register of registers) await upload(register);
+        }
+        if (seed % 2 === 1) await applyCount(id);
+        const open = (await shortagesOf(id)).reduce(
+          (sum, row) => sum + row.openQuantity,
+          0,
+        );
+        expect({ onHand: (await stockOf(id)) - open, log }).toEqual({
+          onHand: shelf,
+          log,
+        });
+      },
+      30000,
+    );
   });
 
   describe('back office', () => {
@@ -869,7 +1116,12 @@ suite('stock control (e2e)', () => {
         const admin = as('ADMIN');
         const kind = random(100);
         if (kind < 40 || orders.length === 0) {
-          const order = sale(lines());
+          // Some were made offline a moment ago, before counts taken since.
+          const order = sale(lines(), {
+            completedAt: new Date(
+              Date.now() - (random(3) === 0 ? random(800) : 0),
+            ).toISOString(),
+          });
           const [first] = await Promise.all(
             random(4) === 0 ? [sync(order), sync(order)] : [sync(order)],
           );
@@ -977,12 +1229,14 @@ suite('stock control (e2e)', () => {
               ],
             }),
           );
-          note(
-            'count apply',
-            await admin.post('/inventory-variances/apply', {
-              productIds: [productId],
-            }),
-          );
+          if (random(3) > 0) {
+            note(
+              'count apply',
+              await admin.post('/inventory-variances/apply', {
+                productIds: [productId],
+              }),
+            );
+          }
         } else {
           const [open] = await db.query(
             `SELECT id FROM inventory_shortages WHERE "openQuantity" > 0 AND "productId" = $1 LIMIT 1`,

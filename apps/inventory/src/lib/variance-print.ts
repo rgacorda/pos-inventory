@@ -12,6 +12,8 @@ export interface VariancePrintLine {
 export interface VariancePrintData {
   organizationName: string;
   printedAt: string;
+  /** Server time, read back when this PDF is uploaded. */
+  reference: string;
   lines: VariancePrintLine[];
 }
 
@@ -161,6 +163,7 @@ export function buildVariancePrintDocument(data: VariancePrintData) {
   <h1>Variance Inventory Summary</h1>
   <p class="meta">${escapeHtml(data.organizationName)}</p>
   <p class="meta">Printed ${escapeHtml(data.printedAt)}</p>
+  <p class="meta">Print reference ${escapeHtml(data.reference)}</p>
   <div class="summary">
     <div class="card">
       <h2>Counted products</h2>

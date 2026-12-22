@@ -1,4 +1,8 @@
-import { rowsFromPdfPage } from './variance-summary-pdf';
+import {
+  collapseSummaryRows,
+  printReference,
+  rowsFromPdfPage,
+} from './variance-summary-pdf';
 
 function item(str: string, x: number, y: number, width: number, height?: number) {
   return { str, x, y, width, height };
@@ -31,8 +35,8 @@ describe('variance summary PDF rows', () => {
     ]);
 
     expect(rows.rows).toEqual([
-      { sku: 'NIS43', name: 'NISSIN RAMEN BEEF SPiCY 72/62G', quantity: 27 },
-      { sku: 'CRE03Y', name: '7506 CREAM-O VANILLA PACK', quantity: 37 },
+      { sku: 'NIS43', name: 'NISSIN RAMEN BEEF SPiCY 72/62G', quantity: 27, stockAtCount: 22 },
+      { sku: 'CRE03Y', name: '7506 CREAM-O VANILLA PACK', quantity: 37, stockAtCount: 493 },
     ]);
   });
 
@@ -53,6 +57,7 @@ describe('variance summary PDF rows', () => {
       sku: 'STING ENERGY DRINK STRAWBERRY 290ML',
       name: 'STING ENERGY DRINK STRAWBERRY 290ML',
       quantity: 321,
+      stockAtCount: null,
     });
   });
 
@@ -70,6 +75,7 @@ describe('variance summary PDF rows', () => {
         sku: 'WAF81',
         name: '8406 WAFRETS BAR CHOCOLATE pack',
         quantity: 1,
+        stockAtCount: null,
       },
     ]);
   });
@@ -85,7 +91,7 @@ describe('variance summary PDF rows', () => {
     ]);
 
     expect(rows.rows).toEqual([
-      { sku: 'OLPHNaCl 50ml', name: '0.9% NaCl 50ml', quantity: 9 },
+      { sku: 'OLPHNaCl 50ml', name: '0.9% NaCl 50ml', quantity: 9, stockAtCount: 9 },
     ]);
   });
 
@@ -107,8 +113,24 @@ describe('variance summary PDF rows', () => {
       header.headers,
     );
     expect(next.rows).toEqual([
-      { sku: 'DYNAADV', name: 'ADVIL LIQUIDGEL', quantity: 30 },
+      { sku: 'DYNAADV', name: 'ADVIL LIQUIDGEL', quantity: 30, stockAtCount: 30 },
     ]);
+  });
+
+  it('reads when the summary was printed', () => {
+    expect(
+      printReference('InventoryPrint reference 2026-12-22T06:33:21.123ZCounted'),
+    ).toEqual(new Date('2026-12-22T06:33:21.123Z'));
+    expect(printReference('Printed 12/22/2026, 2:33:21 PM')).toBeNull();
+  });
+
+  it('refuses a SKU printed twice with a different stock at count', () => {
+    const row = { sku: 'A', name: 'A', quantity: 5 };
+    const result = collapseSummaryRows([
+      { ...row, stockAtCount: 4 },
+      { ...row, stockAtCount: 6 },
+    ]);
+    expect(result).toEqual({ rows: [], conflicts: ['A'] });
   });
 
   it('ignores a page that is not the product table', () => {

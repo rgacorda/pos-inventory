@@ -106,7 +106,11 @@ export class InventoryVariancesController {
     @CurrentUser() user: any,
     @Body() dto: ApplySummaryImportDto,
   ) {
-    return this.inventoryVariancesService.applySummaryImport(user, dto.items);
+    return this.inventoryVariancesService.applySummaryImport(
+      user,
+      dto.items,
+      new Date(dto.printedAt),
+    );
   }
 
   @Delete(':id')

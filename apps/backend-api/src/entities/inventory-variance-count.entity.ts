@@ -38,11 +38,16 @@ export class InventoryVarianceCount {
   countedQuantity: number;
 
   /**
-   * System stock the counter was looking at when the count was first saved.
-   * Later sales, deliveries, and edits of the counted quantity do not change it.
+   * System stock the counter was looking at. Counting again replaces it, and
+   * later sales and deliveries do not. A sale made before the count but
+   * uploaded after it lowers it, because the shelf was already short of it.
    */
   @Column({ type: 'int' })
   systemQuantity: number;
+
+  /** When the shelf was counted, by the server's clock. */
+  @Column({ type: 'timestamptz', default: () => 'now()' })
+  countedAt: Date;
 
   @Column({ type: 'varchar', length: 20, default: 'PENDING' })
   status: InventoryVarianceStatus;

@@ -821,6 +821,7 @@ class APIClient {
       productId: string;
       countedQuantity: number;
       systemQuantity?: number;
+      countedAgoMs?: number;
     }[];
   }) {
     const response = await this.client.post("/inventory-variances", data);
@@ -855,10 +856,13 @@ class APIClient {
       },
     );
     return response.data as {
+      printedAt: string;
       matched: {
         sku: string;
         name: string;
         currentQuantity: number;
+        countedQuantity: number;
+        stockAtCount: number;
         quantity: number;
       }[];
       missing: { sku: string; name: string; quantity: number }[];
@@ -868,11 +872,12 @@ class APIClient {
   }
 
   async applyVarianceSummary(
-    items: { sku: string; quantity: number }[],
+    items: { sku: string; quantity: number; stockAtCount: number }[],
+    printedAt: string,
   ) {
     const response = await this.client.post(
       "/inventory-variances/summary-import",
-      { items },
+      { items, printedAt },
       { timeout: 120000 },
     );
     return response.data as {

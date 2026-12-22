@@ -94,6 +94,8 @@ export interface CreatePaymentDto {
 export interface SyncRequestDto {
   terminalId: string;
   lastSyncAt?: Date;
+  /** The register's clock when this was sent, so the server can correct it. */
+  sentAt?: Date;
   orders: CreateOrderDto[];
   payments: CreatePaymentDto[];
 }

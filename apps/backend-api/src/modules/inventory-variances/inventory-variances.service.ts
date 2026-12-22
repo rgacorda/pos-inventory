@@ -7,7 +7,15 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  IsNull,
+  MoreThan,
+  Repository,
+} from 'typeorm';
+import { InventoryShortage } from '../../entities/inventory-shortage.entity';
 import { InventoryVarianceCount } from '../../entities/inventory-variance-count.entity';
 import { OrganizationEntity } from '../../entities/organization.entity';
 import { ProductEntity } from '../../entities/product.entity';
@@ -16,7 +24,12 @@ import {
   adjustTrackedStock,
   toStockUnits,
 } from '../../common/stock-quantity';
-import { settleShortagesByCount } from '../../common/sale-stock';
+import {
+  lockProduct,
+  lockProducts,
+  settleShortagesByCount,
+  shortUnitsSince,
+} from '../../common/sale-stock';
 import {
   businessCalendarDay,
   businessTimeZone,
@@ -40,16 +53,14 @@ export function isVarianceWindowOpen(
 }
 
 /**
- * The baseline is the stock the counter was looking at. A later save of the
- * same count must keep that number, so sales and deliveries after the count
- * are still in the shelf when quantities are updated after close.
+ * The baseline is the stock the counter was looking at. Entering a count
+ * again is a new look at the shelf, so it starts from the stock at that time.
+ * Sales and deliveries after it stay in the live quantity.
  */
 export function resolvePendingBaseline(
-  existingBaseline: number | null,
   reportedBaseline: number | null | undefined,
   liveStock: number,
 ) {
-  if (existingBaseline !== null) return toStockUnits(existingBaseline);
   if (
     reportedBaseline !== undefined &&
     reportedBaseline !== null &&
@@ -58,6 +69,53 @@ export function resolvePendingBaseline(
     return toStockUnits(reportedBaseline);
   }
   return toStockUnits(liveStock);
+}
+
+const PRINT_CLOCK_TOLERANCE_MS = 60 * 60 * 1000;
+
+type SummaryPlan =
+  | { skip: string }
+  | { baseline: number; countedAt: Date };
+
+/**
+ * What a printed count still has to do to one product. The printed difference
+ * is applied once, on top of whatever was sold or delivered since. A count
+ * that was already applied, or replaced by a newer one, is left alone.
+ */
+export function planSummaryRow(
+  row: { quantity: number; stockAtCount: number },
+  printedAt: Date,
+  pending: InventoryVarianceCount | null,
+  applied: InventoryVarianceCount[],
+): SummaryPlan {
+  if (pending && pending.countedAt > printedAt) {
+    return { skip: 'It was counted again after this PDF was printed.' };
+  }
+  const alreadyApplied = applied.some((count) => {
+    if (!count.appliedAt) return false;
+    if (count.appliedAt > printedAt) return true;
+    // Older PDFs carry the clock of the computer that printed them, which
+    // can be ahead. The same numbers applied just before are the same count.
+    return (
+      !pending &&
+      count.countedQuantity === row.quantity &&
+      count.systemQuantity === row.stockAtCount &&
+      +count.appliedAt > +printedAt - PRINT_CLOCK_TOLERANCE_MS
+    );
+  });
+  if (alreadyApplied) {
+    return {
+      skip: 'Its stock was already updated from this count or a newer one.',
+    };
+  }
+  if (pending && pending.countedQuantity === row.quantity) {
+    // The saved count also knows about sales uploaded late.
+    return { baseline: pending.systemQuantity, countedAt: pending.countedAt };
+  }
+  return {
+    baseline: row.stockAtCount,
+    countedAt: pending?.countedAt ?? printedAt,
+  };
 }
 
 function isUniqueViolation(error: unknown) {
@@ -147,6 +205,7 @@ export class InventoryVariancesService implements OnModuleInit {
       startDate,
       endDate,
       today,
+      serverTime: new Date(),
       open: isVarianceWindowOpen(today, startDate, endDate),
     };
   }
@@ -332,6 +391,7 @@ export class InventoryVariancesService implements OnModuleInit {
       productId: string;
       countedQuantity: number;
       systemQuantity?: number;
+      countedAgoMs?: number;
     }[],
   ) {
     await this.assertCountingOpen(user);
@@ -369,20 +429,17 @@ export class InventoryVariancesService implements OnModuleInit {
       return this.getWorksheet(user);
     }
 
-    const productMap = new Map(activeProducts.map((product) => [product.id, product]));
     const orderedIds = [...activeIds].sort();
 
     const writePending = async (manager: EntityManager) => {
-      // Lock pending counts in product id order, the same order used when
-      // quantities are updated after close. Product rows are not locked here,
-      // so a sale or a delivery does not wait on someone saving a count.
+      // Products first, then counts, everywhere. A sale being uploaded either
+      // finishes before this count is saved or sees it.
+      const live = new Map<string, number>();
       for (const productId of orderedIds) {
-        await manager.find(InventoryVarianceCount, {
-          where: { organizationId, status: 'PENDING', productId },
-          order: { createdAt: 'ASC' },
-          lock: { mode: 'pessimistic_write' },
-        });
+        const product = await lockProduct(manager, productId, organizationId);
+        live.set(productId, Number(product?.stockQuantity) || 0);
       }
+      const [{ now }] = await manager.query(`SELECT clock_timestamp() AS now`);
 
       for (const productId of orderedIds) {
         const item = activeItems.find((entry) => entry.productId === productId);
@@ -398,23 +455,26 @@ export class InventoryVariancesService implements OnModuleInit {
             id: In(extras.map((count) => count.id)),
           });
         }
+        const systemQuantity = resolvePendingBaseline(
+          item.systemQuantity,
+          live.get(productId) ?? 0,
+        );
+        const countedAt = new Date(+now - (item.countedAgoMs ?? 0));
         if (current) {
           current.countedQuantity = item.countedQuantity;
+          current.systemQuantity = systemQuantity;
+          current.countedAt = countedAt;
           current.countedByUserId = user.id;
           await manager.save(current);
           continue;
         }
-        const product = productMap.get(productId);
         await manager.save(
           manager.create(InventoryVarianceCount, {
             organizationId,
             productId,
             countedQuantity: item.countedQuantity,
-            systemQuantity: resolvePendingBaseline(
-              null,
-              item.systemQuantity,
-              Number(product?.stockQuantity) || 0,
-            ),
+            systemQuantity,
+            countedAt,
             status: 'PENDING' as const,
             countedByUserId: user.id,
           }),
@@ -515,12 +575,24 @@ export class InventoryVariancesService implements OnModuleInit {
 
     try {
       const skip = new Set(skipProductIds ?? []);
+      const waiting = await queryRunner.manager.find(InventoryVarianceCount, {
+        where: {
+          organizationId,
+          status: 'PENDING',
+          ...(productIds?.length ? { productId: In(productIds) } : {}),
+        },
+        select: { id: true, productId: true },
+      });
+      const waitingIds = waiting
+        .map((count) => count.productId)
+        .filter((id) => !skip.has(id));
+      await lockProducts(queryRunner.manager, waitingIds, organizationId);
       const lockedCounts = (
         await queryRunner.manager.find(InventoryVarianceCount, {
           where: {
             organizationId,
             status: 'PENDING',
-            ...(productIds?.length ? { productId: In(productIds) } : {}),
+            productId: In(waitingIds),
           },
           order: { productId: 'ASC' },
           lock: { mode: 'pessimistic_write' },
@@ -610,7 +682,7 @@ export class InventoryVariancesService implements OnModuleInit {
           queryRunner.manager,
           organizationId,
           product.id,
-          count.createdAt,
+          count.countedAt,
           user,
         );
         const target = previousQuantity + counted - snapshot - shortAfterCount;
@@ -685,6 +757,7 @@ export class InventoryVariancesService implements OnModuleInit {
   private async matchSummaryRows(
     user: { organizationId?: string },
     rows: VarianceSummaryRow[],
+    printedAt: Date,
   ) {
     const organizationId = this.requireOrganization(user);
     const collapsed = collapseSummaryRows(rows);
@@ -703,10 +776,27 @@ export class InventoryVariancesService implements OnModuleInit {
         })
       : [];
     const bySku = new Map(products.map((product) => [product.sku, product]));
+    const history = await this.countsForImport(
+      this.dataSource.manager,
+      organizationId,
+      products.map((product) => product.id),
+      printedAt,
+    );
+    const openShortages = new Set(
+      (
+        await this.dataSource.manager.find(InventoryShortage, {
+          where: { organizationId, openQuantity: MoreThan(0) },
+          select: { id: true, productId: true },
+        })
+      ).map((shortage) => shortage.productId),
+    );
     const matched: {
       sku: string;
       name: string;
       currentQuantity: number;
+      countedQuantity: number;
+      stockAtCount: number;
+      /** Stock after the import, with movements since the count kept. */
       quantity: number;
     }[] = [];
     const missing: { sku: string; name: string; quantity: number }[] = [];
@@ -732,16 +822,49 @@ export class InventoryVariancesService implements OnModuleInit {
         });
         continue;
       }
+      const stockAtCount = row.stockAtCount;
+      const plan: SummaryPlan =
+        stockAtCount === null
+          ? { skip: 'Its stock at count could not be read from the PDF.' }
+          : planSummaryRow(
+              { quantity: row.quantity, stockAtCount },
+              printedAt,
+              ...history(product.id),
+            );
+      if ('skip' in plan || stockAtCount === null) {
+        skipped.push({
+          sku: row.sku,
+          name: row.name,
+          quantity: row.quantity,
+          reason: 'skip' in plan ? plan.skip : '',
+        });
+        continue;
+      }
+      const currentQuantity = toStockUnits(product.stockQuantity);
+      const short = openShortages.has(product.id)
+        ? await shortUnitsSince(
+            this.dataSource.manager,
+            organizationId,
+            product.id,
+            plan.countedAt,
+          )
+        : 0;
       matched.push({
         sku: row.sku,
         name: product.name,
-        currentQuantity: toStockUnits(product.stockQuantity),
-        quantity: row.quantity,
+        currentQuantity,
+        countedQuantity: row.quantity,
+        stockAtCount,
+        quantity: Math.max(
+          0,
+          currentQuantity + row.quantity - plan.baseline - short,
+        ),
       });
     }
     matched.sort((a, b) => a.name.localeCompare(b.name));
     missing.sort((a, b) => a.name.localeCompare(b.name));
     return {
+      printedAt,
       matched,
       missing,
       skipped,
@@ -753,24 +876,71 @@ export class InventoryVariancesService implements OnModuleInit {
     user: { organizationId?: string },
     buffer: Buffer,
   ) {
-    let rows: VarianceSummaryRow[];
+    let summary: Awaited<ReturnType<typeof readVarianceSummaryPdf>>;
     try {
-      rows = await readVarianceSummaryPdf(buffer);
+      summary = await readVarianceSummaryPdf(buffer);
     } catch {
       throw new BadRequestException(
         'Use the variance summary PDF printed from this page',
       );
     }
-    return this.matchSummaryRows(user, rows);
+    if (!summary.printedAt) {
+      throw new BadRequestException(
+        'This PDF does not say when it was printed, so sales since then cannot be kept. Print the summary again, or enter the counts on this page.',
+      );
+    }
+    const now = new Date();
+    return this.matchSummaryRows(
+      user,
+      summary.rows,
+      summary.printedAt > now ? now : summary.printedAt,
+    );
+  }
+
+  /** Looks up the pending and recently applied counts of a product. */
+  private async countsForImport(
+    manager: EntityManager,
+    organizationId: string,
+    productIds: string[],
+    printedAt: Date,
+    lock = false,
+  ) {
+    const counts = productIds.length
+      ? await manager.find(InventoryVarianceCount, {
+          where: [
+            { organizationId, productId: In(productIds), status: 'PENDING' },
+            {
+              organizationId,
+              productId: In(productIds),
+              status: 'APPLIED',
+              appliedAt: MoreThan(
+                new Date(+printedAt - PRINT_CLOCK_TOLERANCE_MS),
+              ),
+            },
+          ],
+          ...(lock ? { lock: { mode: 'pessimistic_write' as const } } : {}),
+        })
+      : [];
+    return (
+      productId: string,
+    ): [InventoryVarianceCount | null, InventoryVarianceCount[]] => {
+      const own = counts.filter((count) => count.productId === productId);
+      return [
+        own.find((count) => count.status === 'PENDING') ?? null,
+        own.filter((count) => count.status === 'APPLIED'),
+      ];
+    };
   }
 
   /**
-   * Sets each product's stock to the counted quantity from the summary.
-   * Pending counts for those products are cleared so they are not applied again.
+   * Applies each printed difference (new stock minus stock at count) to the
+   * stock of today, so sales and deliveries since the count are kept. Each
+   * one is recorded as applied, so uploading the PDF again changes nothing.
    */
   async applySummaryImport(
     user: { organizationId?: string; id: string },
-    items: { sku: string; quantity: number }[],
+    items: { sku: string; quantity: number; stockAtCount: number }[],
+    printedAt: Date,
   ) {
     const organizationId = this.requireOrganization(user);
     const collapsed = collapseSummaryRows(
@@ -778,6 +948,7 @@ export class InventoryVariancesService implements OnModuleInit {
         sku: item.sku,
         name: item.sku,
         quantity: item.quantity,
+        stockAtCount: item.stockAtCount,
       })),
     );
     if (collapsed.conflicts.length > 0) {
@@ -796,7 +967,10 @@ export class InventoryVariancesService implements OnModuleInit {
       },
     });
     const bySku = new Map(products.map((product) => [product.sku, product]));
-    const quantityByProductId = new Map<string, number>();
+    const rowByProductId = new Map<
+      string,
+      { sku: string; quantity: number; stockAtCount: number }
+    >();
     const missing: { sku: string; quantity: number }[] = [];
     const skipped: { sku: string; quantity: number; reason: string }[] = [];
     for (const row of collapsed.rows) {
@@ -813,10 +987,14 @@ export class InventoryVariancesService implements OnModuleInit {
         });
         continue;
       }
-      quantityByProductId.set(product.id, row.quantity);
+      rowByProductId.set(product.id, {
+        sku: row.sku,
+        quantity: row.quantity,
+        stockAtCount: row.stockAtCount ?? 0,
+      });
     }
 
-    const orderedIds = [...quantityByProductId.keys()].sort();
+    const orderedIds = [...rowByProductId.keys()].sort();
     if (orderedIds.length === 0) {
       return { updated: 0, unchanged: 0, missing, skipped };
     }
@@ -827,16 +1005,6 @@ export class InventoryVariancesService implements OnModuleInit {
     let updated = 0;
     let unchanged = 0;
     try {
-      // Counts before products, the order used when counts are applied.
-      await queryRunner.manager.find(InventoryVarianceCount, {
-        where: {
-          organizationId,
-          status: 'PENDING',
-          productId: In(orderedIds),
-        },
-        order: { productId: 'ASC' },
-        lock: { mode: 'pessimistic_write' },
-      });
       for (const productId of orderedIds) {
         const product = await queryRunner.manager
           .createQueryBuilder(ProductEntity, 'product')
@@ -846,20 +1014,36 @@ export class InventoryVariancesService implements OnModuleInit {
           .getOne();
         if (!product || product.deletedAt || product.infiniteStock) continue;
 
-        const target = quantityByProductId.get(productId) ?? 0;
-        const live = Number(product.stockQuantity);
-        const current = toStockUnits(Number.isFinite(live) ? live : 0);
-        await queryRunner.manager.delete(InventoryVarianceCount, {
+        const row = rowByProductId.get(productId)!;
+        const history = await this.countsForImport(
+          queryRunner.manager,
           organizationId,
-          productId,
-          status: 'PENDING',
-        });
-        await settleShortagesByCount(
+          [productId],
+          printedAt,
+          true,
+        );
+        const [pending, applied] = history(productId);
+        const plan = planSummaryRow(row, printedAt, pending, applied);
+        if ('skip' in plan) {
+          skipped.push({
+            sku: row.sku,
+            quantity: row.quantity,
+            reason: plan.skip,
+          });
+          continue;
+        }
+
+        const current = toStockUnits(product.stockQuantity);
+        const short = await settleShortagesByCount(
           queryRunner.manager,
           organizationId,
           productId,
-          null,
+          plan.countedAt,
           user,
+        );
+        const target = Math.max(
+          0,
+          current + row.quantity - plan.baseline - short,
         );
         const adjustment = target - current;
         if (adjustment !== 0) {
@@ -869,22 +1053,24 @@ export class InventoryVariancesService implements OnModuleInit {
             adjustment,
             organizationId,
           );
-          await queryRunner.manager.save(
-            queryRunner.manager.create(InventoryVarianceCount, {
-              organizationId,
-              productId,
-              countedQuantity: target,
-              systemQuantity: current,
-              status: 'APPLIED' as const,
-              countedByUserId: user.id,
-              appliedByUserId: user.id,
-              appliedAt: new Date(),
-            }),
-          );
           updated += 1;
         } else {
           unchanged += 1;
         }
+        const record =
+          pending ??
+          queryRunner.manager.create(InventoryVarianceCount, {
+            organizationId,
+            productId,
+            countedByUserId: user.id,
+          });
+        record.countedQuantity = row.quantity;
+        record.systemQuantity = plan.baseline;
+        record.countedAt = plan.countedAt;
+        record.status = 'APPLIED';
+        record.appliedByUserId = user.id;
+        record.appliedAt = new Date();
+        await queryRunner.manager.save(record);
       }
       await queryRunner.commitTransaction();
       return { updated, unchanged, missing, skipped };

@@ -215,6 +215,8 @@ export default function VarianceInventoryPage() {
   const dirtyRef = useRef<Set<string>>(new Set());
   const applyingRef = useRef(false);
   const [baselines, setBaselines] = useState<Record<string, number>>({});
+  const baselineTimesRef = useRef<Record<string, number>>({});
+  const baselineLoadsRef = useRef<Record<string, Promise<void>>>({});
   const [isAdmin, setIsAdmin] = useState(false);
   const [countingWindow, setCountingWindow] = useState<VarianceWindow | null>(null);
   const [draftStart, setDraftStart] = useState("");
@@ -416,7 +418,7 @@ export default function VarianceInventoryPage() {
     if (baselinesRef.current[productId] !== undefined) return;
     if (dirtyRef.current.has(productId)) return;
     const row = rowsRef.current.find((entry) => entry.productId === productId);
-    if (!row || row.count) return;
+    if (!row) return;
     try {
       const stock = await apiClient.getVarianceStock(productId);
       if (baselinesRef.current[productId] !== undefined) return;
@@ -459,9 +461,10 @@ export default function VarianceInventoryPage() {
   }
 
   function stockAtCount(row: VarianceRow) {
-    if (row.count) return Number(row.count.systemQuantity);
+    // Set while a count is being typed. Counting again starts from here.
     const frozen = baselines[row.productId];
     if (frozen !== undefined) return frozen;
+    if (row.count) return Number(row.count.systemQuantity);
     return Number(row.stockQuantity) || 0;
   }
 
@@ -473,7 +476,27 @@ export default function VarianceInventoryPage() {
   function rememberBaseline(productId: string, stock: number) {
     if (baselinesRef.current[productId] !== undefined) return;
     baselinesRef.current = { ...baselinesRef.current, [productId]: stock };
+    baselineTimesRef.current[productId] = Date.now();
     setBaselines(baselinesRef.current);
+  }
+
+  /**
+   * Freezes the stock a count is compared with when typing starts. The number
+   * on screen can miss sales from the last few seconds, so the live one
+   * replaces it. Without a connection, the one on screen is kept.
+   */
+  function startCount(productId: string, stockOnScreen: number) {
+    if (baselinesRef.current[productId] !== undefined) return;
+    rememberBaseline(productId, stockOnScreen);
+    baselineLoadsRef.current[productId] = apiClient
+      .getVarianceStock(productId)
+      .then(({ stockQuantity }) => {
+        if (baselinesRef.current[productId] === undefined) return;
+        baselinesRef.current = { ...baselinesRef.current, [productId]: stockQuantity };
+        baselineTimesRef.current[productId] = Date.now();
+        setBaselines(baselinesRef.current);
+      })
+      .catch(() => undefined);
   }
 
   function forgetBaseline(productId: string) {
@@ -489,11 +512,17 @@ export default function VarianceInventoryPage() {
   ) {
     return items.map((item) => {
       const row = rowsRef.current.find((entry) => entry.productId === item.productId);
-      if (row?.count) return item;
       if (baselinesRef.current[item.productId] === undefined) {
         rememberBaseline(item.productId, Number(row?.stockQuantity) || 0);
       }
-      return { ...item, systemQuantity: baselinesRef.current[item.productId] };
+      return {
+        ...item,
+        systemQuantity: baselinesRef.current[item.productId],
+        countedAgoMs: Math.max(
+          0,
+          Date.now() - baselineTimesRef.current[item.productId],
+        ),
+      };
     });
   }
 
@@ -616,8 +645,18 @@ export default function VarianceInventoryPage() {
   }
 
   async function persistCount(productId: string, countedQuantity: number) {
+    await baselineLoadsRef.current[productId];
     if (draftTotal(productId) !== countedQuantity) return;
-    if (savedValuesRef.current[productId] === countedQuantity) return;
+    if (savedValuesRef.current[productId] === countedQuantity) {
+      const saved = rowsRef.current.find((row) => row.productId === productId)?.count;
+      const baseline = baselinesRef.current[productId];
+      // The same number after stock moved is still a new count.
+      if (!saved || baseline === undefined || baseline === Number(saved.systemQuantity)) {
+        forgetBaseline(productId);
+        dirtyRef.current.delete(productId);
+        return;
+      }
+    }
 
     markSaving(productId, true);
     try {
@@ -691,8 +730,8 @@ export default function VarianceInventoryPage() {
   function updateDraft(productId: string, part: keyof CountDraft, value: string) {
     if (countingLocked) return;
     const row = rowsRef.current.find((entry) => entry.productId === productId);
-    if (row && !row.count) {
-      rememberBaseline(productId, Number(row.stockQuantity) || 0);
+    if (row) {
+      startCount(productId, Number(row.stockQuantity) || 0);
     }
     dirtyRef.current.add(productId);
     const current = draftsRef.current[productId] ?? emptyDraft();
@@ -747,8 +786,10 @@ export default function VarianceInventoryPage() {
       const result = await apiClient.applyVarianceSummary(
         changes.map((item) => ({
           sku: item.sku,
-          quantity: item.quantity,
+          quantity: item.countedQuantity,
+          stockAtCount: item.stockAtCount,
         })),
+        summaryPreview.printedAt,
       );
       setSummaryPreview(null);
       await loadWorksheet({ quiet: true });
@@ -764,7 +805,7 @@ export default function VarianceInventoryPage() {
     }
   }
 
-  function handlePrintSummary() {
+  async function handlePrintSummary() {
     const lines = rows.flatMap((row) => {
       const newStock = displayedCount(row);
       if (newStock === null) return [];
@@ -785,14 +826,23 @@ export default function VarianceInventoryPage() {
       ];
     });
     if (lines.length === 0) return;
+    let reference: string;
+    try {
+      reference = (await apiClient.getVarianceWindow()).serverTime;
+    } catch (error) {
+      showErrorFromException(error, "Failed to print the summary");
+      return;
+    }
     printVarianceSummary({
       organizationName: localStorage.getItem("organizationName") || "Inventory",
       printedAt: new Date().toLocaleString(),
+      reference,
       lines,
     });
   }
 
   async function requestApply(target: "all" | string) {
+    await Promise.all(Object.values(baselineLoadsRef.current));
     try {
       collectDirty(target === "all" ? undefined : [target]);
     } catch (error) {
@@ -843,6 +893,7 @@ export default function VarianceInventoryPage() {
   async function confirmApply(targetOverride?: "all" | string, skipProductIds: string[] = []) {
     const target = targetOverride ?? applyTarget;
     if (!target) return;
+    await Promise.all(Object.values(baselineLoadsRef.current));
     setApplyTarget(null);
     setIssueDialogOpen(false);
     try {
@@ -1115,7 +1166,7 @@ export default function VarianceInventoryPage() {
                 {countingLocked
                   ? "Counting is closed, so quantities cannot be changed. Products set to unlimited stock are not listed."
                   : isAdmin
-                    ? "Counts save as you type and stay on the product. Sales and deliveries during the day stay in stock. Update all quantities after close applies only the original difference, so a counted product does not need to be counted again. Unlimited stock products are not listed."
+                    ? "Counts save as you type and stay on the product. Sales and deliveries during the day stay in stock. Update all quantities after close applies only the difference found, so a counted product does not need to be counted again. If you do enter a new count, it replaces the earlier one and starts from the stock at that time. Unlimited stock products are not listed."
                     : "Enter the quantity on the shelf. A saved count stays put while the register and deliveries keep moving stock, so you do not count that product again. An admin updates quantities after close. Unlimited stock products are not listed."}
               </CardDescription>
             </div>
@@ -1462,7 +1513,7 @@ export default function VarianceInventoryPage() {
           <DialogHeader>
             <DialogTitle>Review stock changes</DialogTitle>
             <DialogDescription>
-              Nothing is saved until you choose Set stock. Cancel leaves every quantity as it is.
+              Each counted difference is applied to the stock on hand now, so sales and deliveries since the count are kept. Nothing is saved until you choose Set stock.
             </DialogDescription>
           </DialogHeader>
           {summaryPreview && (() => {
@@ -1502,7 +1553,7 @@ export default function VarianceInventoryPage() {
                 {summaryPreview.skipped.length > 0 && (
                   <div className="space-y-1 text-muted-foreground">
                     <p>
-                      {summaryPreview.skipped.length} unlimited or archived product
+                      {summaryPreview.skipped.length} product
                       {summaryPreview.skipped.length === 1 ? "" : "s"} will be left unchanged.
                     </p>
                     <ul className="max-h-28 space-y-1 overflow-auto rounded-md border px-3 py-2 text-xs">
@@ -1510,6 +1561,7 @@ export default function VarianceInventoryPage() {
                         <li key={item.sku}>
                           <span className="font-medium text-foreground">{item.sku}</span>
                           {item.name ? ` — ${item.name}` : ""}
+                          {item.reason ? `: ${item.reason}` : ""}
                         </li>
                       ))}
                     </ul>
@@ -1541,6 +1593,8 @@ export default function VarianceInventoryPage() {
                       <TableRow>
                         <TableHead>Product</TableHead>
                         <TableHead>SKU</TableHead>
+                        <TableHead className="text-right">At count</TableHead>
+                        <TableHead className="text-right">Counted</TableHead>
                         <TableHead className="text-right">On hand</TableHead>
                         <TableHead className="text-right">New stock</TableHead>
                       </TableRow>
@@ -1548,7 +1602,7 @@ export default function VarianceInventoryPage() {
                     <TableBody>
                       {visible.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={4} className="h-16 text-center text-muted-foreground">
+                          <TableCell colSpan={6} className="h-16 text-center text-muted-foreground">
                             {changes.length === 0
                               ? "Every matched product already has this quantity."
                               : "No products match this search."}
@@ -1559,6 +1613,8 @@ export default function VarianceInventoryPage() {
                           <TableRow key={item.sku}>
                             <TableCell className="font-medium">{item.name}</TableCell>
                             <TableCell className="text-muted-foreground">{item.sku}</TableCell>
+                            <TableCell className="text-right">{item.stockAtCount}</TableCell>
+                            <TableCell className="text-right">{item.countedQuantity}</TableCell>
                             <TableCell className="text-right">{item.currentQuantity}</TableCell>
                             <TableCell
                               className={`text-right font-semibold ${

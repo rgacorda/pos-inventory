@@ -27,12 +27,18 @@ export class VarianceCountItemDto {
 
   /**
    * Stock on screen when this count was entered, including a negative
-   * quantity. Stored only for a new count. A product that already has a
-   * pending count keeps its original baseline.
+   * quantity. Counting a product again replaces its earlier baseline.
    */
   @IsOptional()
   @IsInt()
   systemQuantity?: number;
+
+  /** How long ago the count was entered. A duration needs no matching clocks. */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(30 * 24 * 60 * 60 * 1000)
+  countedAgoMs?: number;
 }
 
 export class SaveInventoryVarianceDto {
@@ -67,6 +73,10 @@ export class SummaryImportItemDto {
   @Min(0)
   @Max(1000000)
   quantity: number;
+
+  /** The "Stock at count" printed next to it. */
+  @IsInt({ message: 'Refresh this page, then upload the PDF again' })
+  stockAtCount: number;
 }
 
 export class ApplySummaryImportDto {
@@ -76,6 +86,13 @@ export class ApplySummaryImportDto {
   @ValidateNested({ each: true })
   @Type(() => SummaryImportItemDto)
   items: SummaryImportItemDto[];
+
+  /** When the PDF was printed, as returned by the preview. */
+  @IsDateString(
+    {},
+    { message: 'Refresh this page, then upload the PDF again' },
+  )
+  printedAt: string;
 }
 
 export class ApplyInventoryVarianceDto {
