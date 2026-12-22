@@ -269,6 +269,25 @@ suite('stock control (e2e)', () => {
       expect(await shortagesOf(id)).toHaveLength(0);
     });
 
+    it('still accepts registers that have not updated yet, once per sale', async () => {
+      const id = await addProduct(4);
+      const order = sale([[id, 6]]);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        // Older registers do not send their clock time.
+        await as('CASHIER')
+          .post('/pos/sync', {
+            terminalId: 'T-TEST',
+            orders: [order],
+            payments: [],
+          })
+          .expect(200);
+      }
+      expect(await stockOf(id)).toBe(0);
+      expect(await shortagesOf(id)).toMatchObject([
+        { quantitySold: 6, quantityDeducted: 4, openQuantity: 2 },
+      ]);
+    });
+
     it('accepts a sale at zero stock and records the shortage', async () => {
       const id = await addProduct(0);
       const orderId = await sell([[id, 3]]);

@@ -860,6 +860,19 @@ docker compose up -d backend
 docker compose logs backend
 ```
 
+When upgrading a live store:
+1. Check that `backup.sql` is not empty, and copy it off the server.
+2. Update the backend first and wait until its log says it is running. Then
+   update the inventory and POS apps. Registers still on the old POS version
+   keep working, and offline sales upload when they reconnect.
+3. Do not start an older backend on the upgraded database. Stock can no longer
+   go below zero there, so the older version would fail to save sales that are
+   short on stock. To go back, restore `backup.sql` first. Sales uploaded after
+   the backup are not in it.
+
+The first start sets stock that was below zero to 0. The old quantities are kept
+in the `stock_negative_resets` table.
+
 Seed initial data (if you have seed script):
 ```bash
 docker compose exec backend npm run seed
@@ -1672,7 +1685,7 @@ docker compose exec backend env | grep -E 'DATABASE_URL|DB_'
 # Test database connection from inside backend container
 docker compose exec backend sh
 # Then inside container:
-# npm run migration:show   # or whatever command checks DB connection
+# wget -qO- http://localhost:3000   # any answer means the API started and reached the database
 ```
 
 **Common DATABASE_URL issues:**
