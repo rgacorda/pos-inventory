@@ -22,9 +22,11 @@ import {
 import { UserRole } from '@pos/shared-types';
 import {
   adjustTrackedStock,
+  batchStockMoves,
   sumStockByProduct,
   toStockUnits,
 } from '../../common/stock-quantity';
+import { saveOnce } from '../../common/client-request';
 
 @Injectable()
 export class InventoryReturnsService {
@@ -115,10 +117,55 @@ export class InventoryReturnsService {
     return inventoryReturn;
   }
 
+  /**
+   * The return, locked until the transaction ends. Every change starts here:
+   * a status read without the lock may already be out of date, and stock
+   * would then move twice for one resolution.
+   */
+  private async lockReturn(
+    manager: EntityManager,
+    id: string,
+    organizationId: string,
+  ) {
+    const locked = await manager.findOne(InventoryReturn, {
+      where: { id, organizationId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!locked) {
+      throw new NotFoundException('Return not found');
+    }
+    return locked;
+  }
+
+  /**
+   * Locks the returns a delivery is about to use or release. Called before
+   * products are locked, the same order as changing a return directly.
+   */
+  async lockForDelivery(
+    manager: EntityManager,
+    organizationId: string,
+    deliveryId: string | null,
+    returnIds: string[],
+  ): Promise<InventoryReturn[]> {
+    const where = [
+      ...(returnIds.length ? [{ organizationId, id: In(returnIds) }] : []),
+      ...(deliveryId
+        ? [{ organizationId, resolvedDeliveryId: deliveryId }]
+        : []),
+    ];
+    if (where.length === 0) return [];
+    return manager.find(InventoryReturn, {
+      where,
+      order: { id: 'ASC' },
+      lock: { mode: 'pessimistic_write' },
+    });
+  }
+
   async create(
     createDto: CreateInventoryReturnDto & { organizationId: string },
   ): Promise<InventoryReturn> {
     const { organizationId } = createDto;
+    const clientRequestId = createDto.clientRequestId || null;
 
     const supplier = await this.supplierRepository.findOne({
       where: { id: createDto.supplierId, organizationId },
@@ -140,6 +187,7 @@ export class InventoryReturnsService {
 
     const inventoryReturn = this.returnRepository.create({
       organizationId,
+      clientRequestId,
       supplierId: supplier.id,
       supplier: supplier.name,
       deliveryId: createDto.deliveryId || null,
@@ -155,14 +203,25 @@ export class InventoryReturnsService {
       resolvedAt: null,
     });
 
-    return this.inTransaction(undefined, async (manager) => {
-      const saved = await manager.save(inventoryReturn);
+    return saveOnce({
+      requestId: clientRequestId,
+      label: 'return',
+      items: returnedItems,
+      itemsOf: (saved) => saved.returnedItems,
+      find: () =>
+        this.returnRepository.findOne({
+          where: { organizationId, clientRequestId: clientRequestId! },
+        }),
+      save: () =>
+        this.inTransaction(undefined, async (manager) => {
+          const saved = await manager.save(inventoryReturn);
 
-      // Not-yet-resolved returns pull the returned items out of sellable
-      // stock immediately (they've physically been set aside for the
-      // supplier), regardless of when/if the return is ever resolved.
-      await this.adjustStock(returnedItems, organizationId, -1, manager);
-      return saved;
+          // Not-yet-resolved returns pull the returned items out of sellable
+          // stock immediately (they've physically been set aside for the
+          // supplier), regardless of when/if the return is ever resolved.
+          await this.adjustStock(returnedItems, organizationId, -1, manager);
+          return saved;
+        }),
     });
   }
 
@@ -176,85 +235,66 @@ export class InventoryReturnsService {
       throw new ForbiddenException('Only an admin can edit returns');
     }
 
-    const inventoryReturn = await this.findOne(id, organizationId);
-    this.ensureNotArchived(inventoryReturn);
-
-    if (inventoryReturn.status !== 'NOT_RESOLVED') {
-      throw new BadRequestException(
-        'Resolved returns cannot be edited. Unresolve it first to make changes.',
+    return this.inTransaction(undefined, async (manager) => {
+      const inventoryReturn = await this.lockReturn(
+        manager,
+        id,
+        organizationId,
       );
-    }
+      this.ensureNotArchived(inventoryReturn);
 
-    if (updateDto.supplierId) {
-      const supplier = await this.supplierRepository.findOne({
-        where: { id: updateDto.supplierId, organizationId },
-      });
-      if (!supplier) {
-        throw new NotFoundException('Supplier not found');
+      if (inventoryReturn.status !== 'NOT_RESOLVED') {
+        throw new BadRequestException(
+          'Resolved returns cannot be edited. Unresolve it first to make changes.',
+        );
       }
-      inventoryReturn.supplierId = supplier.id;
-      inventoryReturn.supplier = supplier.name;
-    }
 
-    if ('deliveryId' in updateDto) {
-      if (updateDto.deliveryId) {
-        const delivery = await this.deliveryRepository.findOne({
-          where: { id: updateDto.deliveryId, organizationId },
+      if (updateDto.supplierId) {
+        const supplier = await manager.findOne(Supplier, {
+          where: { id: updateDto.supplierId, organizationId },
         });
-        if (!delivery) {
-          throw new NotFoundException('Delivery not found');
+        if (!supplier) {
+          throw new NotFoundException('Supplier not found');
         }
-        inventoryReturn.deliveryId = updateDto.deliveryId;
-      } else {
-        inventoryReturn.deliveryId = null;
+        inventoryReturn.supplierId = supplier.id;
+        inventoryReturn.supplier = supplier.name;
       }
-    }
 
-    if (updateDto.reason !== undefined) {
-      inventoryReturn.reason = updateDto.reason || null;
-    }
-    if (updateDto.notes !== undefined) {
-      inventoryReturn.notes = updateDto.notes || null;
-    }
-
-    if (updateDto.returnedItems) {
-      const newItems = this.normalizeItems(updateDto.returnedItems);
-
-      return this.inTransaction(undefined, async (manager) => {
-        const locked = await manager.findOne(InventoryReturn, {
-          where: { id, organizationId },
-          lock: { mode: 'pessimistic_write' },
-        });
-        if (!locked) {
-          throw new NotFoundException('Return not found');
+      if ('deliveryId' in updateDto) {
+        if (updateDto.deliveryId) {
+          const delivery = await manager.findOne(InventoryDelivery, {
+            where: { id: updateDto.deliveryId, organizationId },
+          });
+          if (!delivery) {
+            throw new NotFoundException('Delivery not found');
+          }
+          inventoryReturn.deliveryId = updateDto.deliveryId;
+        } else {
+          inventoryReturn.deliveryId = null;
         }
-        this.ensureNotArchived(locked);
-        if (locked.status !== 'NOT_RESOLVED') {
-          throw new BadRequestException(
-            'Resolved returns cannot be edited. Unresolve it first to make changes.',
-          );
-        }
+      }
 
-        locked.supplierId = inventoryReturn.supplierId;
-        locked.supplier = inventoryReturn.supplier;
-        locked.deliveryId = inventoryReturn.deliveryId;
-        locked.reason = inventoryReturn.reason;
-        locked.notes = inventoryReturn.notes;
+      if (updateDto.reason !== undefined) {
+        inventoryReturn.reason = updateDto.reason || null;
+      }
+      if (updateDto.notes !== undefined) {
+        inventoryReturn.notes = updateDto.notes || null;
+      }
 
+      if (updateDto.returnedItems) {
+        const newItems = this.normalizeItems(updateDto.returnedItems);
         // Only the net quantity difference per product should move stock.
         const deltaItems = this.computeDeltaItems(
-          locked.returnedItems || [],
+          inventoryReturn.returnedItems || [],
           newItems,
         );
-        locked.returnedItems = newItems;
-        locked.returnedTotalCost = this.sumTotalCost(newItems);
-        const saved = await manager.save(locked);
+        inventoryReturn.returnedItems = newItems;
+        inventoryReturn.returnedTotalCost = this.sumTotalCost(newItems);
         await this.adjustStock(deltaItems, organizationId, -1, manager);
-        return saved;
-      });
-    }
+      }
 
-    return this.returnRepository.save(inventoryReturn);
+      return manager.save(inventoryReturn);
+    });
   }
 
   async resolve(
@@ -262,42 +302,46 @@ export class InventoryReturnsService {
     organizationId: string,
     resolveDto: ResolveInventoryReturnDto,
   ): Promise<InventoryReturn> {
-    const inventoryReturn = await this.findOne(id, organizationId);
-    this.ensureNotArchived(inventoryReturn);
+    return this.inTransaction(undefined, async (manager) => {
+      const inventoryReturn = await this.lockReturn(manager, id, organizationId);
+      this.ensureNotArchived(inventoryReturn);
 
-    if (inventoryReturn.status === 'RESOLVED') {
-      throw new BadRequestException(
-        'This return is already resolved. Unresolve it first to change how it was resolved.',
+      if (inventoryReturn.status === 'RESOLVED') {
+        throw new BadRequestException(
+          'This return is already resolved. Unresolve it first to change how it was resolved.',
+        );
+      }
+
+      const resolutionType = resolveDto.resolutionType || 'REPLACEMENT';
+
+      if (resolutionType === 'CREDIT') {
+        return this.markResolved(inventoryReturn, {
+          resolutionType: 'CREDIT',
+          replacementItems: [],
+          resolvedDeliveryId: null,
+          addReplacementStock: false,
+          organizationId,
+          manager,
+        });
+      }
+
+      const replacementItems = this.normalizeItems(
+        resolveDto.replacementItems || [],
       );
-    }
+      if (replacementItems.length === 0) {
+        throw new BadRequestException(
+          'Add at least one replacement item, or resolve as a credit instead.',
+        );
+      }
 
-    const resolutionType = resolveDto.resolutionType || 'REPLACEMENT';
-
-    if (resolutionType === 'CREDIT') {
       return this.markResolved(inventoryReturn, {
-        resolutionType: 'CREDIT',
-        replacementItems: [],
+        resolutionType: 'REPLACEMENT',
+        replacementItems,
         resolvedDeliveryId: null,
-        addReplacementStock: false,
+        addReplacementStock: true,
         organizationId,
+        manager,
       });
-    }
-
-    const replacementItems = this.normalizeItems(
-      resolveDto.replacementItems || [],
-    );
-    if (replacementItems.length === 0) {
-      throw new BadRequestException(
-        'Add at least one replacement item, or resolve as a credit instead.',
-      );
-    }
-
-    return this.markResolved(inventoryReturn, {
-      resolutionType: 'REPLACEMENT',
-      replacementItems,
-      resolvedDeliveryId: null,
-      addReplacementStock: true,
-      organizationId,
     });
   }
 
@@ -307,7 +351,7 @@ export class InventoryReturnsService {
     manager?: EntityManager,
   ): Promise<InventoryReturn> {
     return this.inTransaction(manager, async (tx) => {
-      const inventoryReturn = await this.findOne(id, organizationId, tx);
+      const inventoryReturn = await this.lockReturn(tx, id, organizationId);
       this.ensureNotArchived(inventoryReturn);
 
       if (inventoryReturn.status !== 'RESOLVED') {
@@ -353,6 +397,7 @@ export class InventoryReturnsService {
       }>;
     }>,
     currentDeliveryId?: string,
+    manager?: EntityManager,
   ): Promise<
     Array<{
       returnId: string;
@@ -366,7 +411,9 @@ export class InventoryReturnsService {
       return [];
     }
 
-    const returns = await this.returnRepository.find({
+    const returns = await (
+      manager?.getRepository(InventoryReturn) ?? this.returnRepository
+    ).find({
       where: {
         id: In(unique.map((item) => item.returnId)),
         organizationId,
@@ -451,91 +498,91 @@ export class InventoryReturnsService {
     manager?: EntityManager,
   ): Promise<void> {
     await this.inTransaction(manager, async (tx) => {
-    const returns = tx.getRepository(InventoryReturn);
-    const previouslyLinked = await returns.find({
-      where: { organizationId, resolvedDeliveryId: deliveryId },
-    });
-    const requestedIds = new Set(resolutions.map((r) => r.returnId));
+      const returns = tx.getRepository(InventoryReturn);
+      const previouslyLinked = await returns.find({
+        where: { organizationId, resolvedDeliveryId: deliveryId },
+      });
+      const requestedIds = new Set(resolutions.map((r) => r.returnId));
 
-    for (const prev of previouslyLinked) {
-      if (requestedIds.has(prev.id)) continue;
-      if (prev.status === 'RESOLVED') {
-        await this.unresolve(prev.id, organizationId, tx);
-      } else if (prev.resolvedDeliveryId === deliveryId) {
-        prev.resolvedDeliveryId = null;
-        await tx.save(prev);
-      }
-    }
-
-    for (const resolution of resolutions) {
-      const inventoryReturn = await this.findOne(
-        resolution.returnId,
-        organizationId,
-        tx,
-      );
-
-      if (!apply) {
-        if (
-          inventoryReturn.status === 'RESOLVED' &&
-          inventoryReturn.resolvedDeliveryId === deliveryId
-        ) {
-          await this.unresolve(inventoryReturn.id, organizationId, tx);
+      for (const prev of previouslyLinked) {
+        if (requestedIds.has(prev.id)) continue;
+        if (prev.status === 'RESOLVED') {
+          await this.unresolve(prev.id, organizationId, tx);
+        } else if (prev.resolvedDeliveryId === deliveryId) {
+          prev.resolvedDeliveryId = null;
+          await tx.save(prev);
         }
-        continue;
       }
 
-      const expectedType =
-        resolution.action === 'CREDIT' ? 'CREDIT' : 'FULFILL';
+      for (const resolution of resolutions) {
+        const inventoryReturn = await this.lockReturn(
+          tx,
+          resolution.returnId,
+          organizationId,
+        );
 
-      if (inventoryReturn.status === 'RESOLVED') {
-        const sameFulfillItems =
-          expectedType === 'FULFILL' &&
-          this.sameReplacementItems(
-            inventoryReturn.replacementItems || [],
-            resolution.replacementItems || [],
-          );
-        if (
-          inventoryReturn.resolvedDeliveryId === deliveryId &&
-          inventoryReturn.resolutionType === expectedType &&
-          (expectedType === 'CREDIT' || sameFulfillItems)
-        ) {
+        if (!apply) {
+          if (
+            inventoryReturn.status === 'RESOLVED' &&
+            inventoryReturn.resolvedDeliveryId === deliveryId
+          ) {
+            await this.unresolve(inventoryReturn.id, organizationId, tx);
+          }
           continue;
         }
-        if (inventoryReturn.resolvedDeliveryId === deliveryId) {
-          await this.unresolve(inventoryReturn.id, organizationId, tx);
+
+        const expectedType =
+          resolution.action === 'CREDIT' ? 'CREDIT' : 'FULFILL';
+
+        if (inventoryReturn.status === 'RESOLVED') {
+          const sameFulfillItems =
+            expectedType === 'FULFILL' &&
+            this.sameReplacementItems(
+              inventoryReturn.replacementItems || [],
+              resolution.replacementItems || [],
+            );
+          if (
+            inventoryReturn.resolvedDeliveryId === deliveryId &&
+            inventoryReturn.resolutionType === expectedType &&
+            (expectedType === 'CREDIT' || sameFulfillItems)
+          ) {
+            continue;
+          }
+          if (inventoryReturn.resolvedDeliveryId === deliveryId) {
+            await this.unresolve(inventoryReturn.id, organizationId, tx);
+          } else {
+            throw new BadRequestException(
+              'This return is already resolved and cannot be applied to this delivery.',
+            );
+          }
+        }
+
+        const fresh = await this.findOne(resolution.returnId, organizationId, tx);
+        if (resolution.action === 'CREDIT') {
+          await this.markResolved(fresh, {
+            resolutionType: 'CREDIT',
+            replacementItems: [],
+            resolvedDeliveryId: deliveryId,
+            addReplacementStock: false,
+            organizationId,
+            manager: tx,
+          });
         } else {
-          throw new BadRequestException(
-            'This return is already resolved and cannot be applied to this delivery.',
+          const replacementItems = this.normalizeItems(
+            resolution.replacementItems && resolution.replacementItems.length > 0
+              ? resolution.replacementItems
+              : fresh.returnedItems,
           );
+          await this.markResolved(fresh, {
+            resolutionType: 'FULFILL',
+            replacementItems,
+            resolvedDeliveryId: deliveryId,
+            addReplacementStock: true,
+            organizationId,
+            manager: tx,
+          });
         }
       }
-
-      const fresh = await this.findOne(resolution.returnId, organizationId, tx);
-      if (resolution.action === 'CREDIT') {
-        await this.markResolved(fresh, {
-          resolutionType: 'CREDIT',
-          replacementItems: [],
-          resolvedDeliveryId: deliveryId,
-          addReplacementStock: false,
-          organizationId,
-          manager: tx,
-        });
-      } else {
-        const replacementItems = this.normalizeItems(
-          resolution.replacementItems && resolution.replacementItems.length > 0
-            ? resolution.replacementItems
-            : fresh.returnedItems,
-        );
-        await this.markResolved(fresh, {
-          resolutionType: 'FULFILL',
-          replacementItems,
-          resolvedDeliveryId: deliveryId,
-          addReplacementStock: true,
-          organizationId,
-          manager: tx,
-        });
-      }
-    }
     });
   }
 
@@ -666,29 +713,32 @@ export class InventoryReturnsService {
     organizationId: string,
     user: { id?: string; userId?: string; name?: string; email?: string },
   ) {
-    const inventoryReturn = await this.findOne(id, organizationId);
-    if (inventoryReturn.deletedAt) {
-      throw new BadRequestException('Return is already archived');
-    }
+    await this.inTransaction(undefined, async (tx) => {
+      const inventoryReturn = await this.lockReturn(tx, id, organizationId);
+      if (inventoryReturn.deletedAt) {
+        throw new BadRequestException('Return is already archived');
+      }
 
-    inventoryReturn.deletedAt = new Date();
-    inventoryReturn.deletedByUserId = user.id || user.userId || null;
-    inventoryReturn.deletedByName = user.name || user.email || 'Unknown user';
-    await this.returnRepository.save(inventoryReturn);
+      inventoryReturn.deletedAt = new Date();
+      inventoryReturn.deletedByUserId = user.id || user.userId || null;
+      inventoryReturn.deletedByName = user.name || user.email || 'Unknown user';
+      await tx.save(inventoryReturn);
+    });
     return { message: 'Return archived' };
   }
 
   async restore(id: string, organizationId: string) {
-    const inventoryReturn = await this.findOne(id, organizationId);
-    if (!inventoryReturn.deletedAt) {
-      throw new BadRequestException('Return is not archived');
-    }
+    return this.inTransaction(undefined, async (tx) => {
+      const inventoryReturn = await this.lockReturn(tx, id, organizationId);
+      if (!inventoryReturn.deletedAt) {
+        throw new BadRequestException('Return is not archived');
+      }
 
-    inventoryReturn.deletedAt = null;
-    inventoryReturn.deletedByUserId = null;
-    inventoryReturn.deletedByName = null;
-    await this.returnRepository.save(inventoryReturn);
-    return this.findOne(id, organizationId);
+      inventoryReturn.deletedAt = null;
+      inventoryReturn.deletedByUserId = null;
+      inventoryReturn.deletedByName = null;
+      return tx.save(inventoryReturn);
+    });
   }
 
   async delete(id: string, organizationId: string) {
@@ -907,6 +957,8 @@ export class InventoryReturnsService {
     work: (manager: EntityManager) => Promise<T>,
   ): Promise<T> {
     if (manager) return work(manager);
-    return this.returnRepository.manager.transaction(work);
+    return this.returnRepository.manager.transaction((tx) =>
+      batchStockMoves(tx, () => work(tx)),
+    );
   }
 }

@@ -27,11 +27,13 @@ import {
   PointTransactionType,
 } from '../entities/customer-point-transaction.entity';
 import { OrganizationEntity } from '../entities/organization.entity';
+import { capReturnedLines } from '../common/stock-quantity';
 import {
-  adjustTrackedStock,
-  capReturnedLines,
-  sumStockByProduct,
-} from '../common/stock-quantity';
+  lockProducts,
+  returnSaleStock,
+  takeSaleStock,
+} from '../common/sale-stock';
+import { InventoryShortage } from '../entities/inventory-shortage.entity';
 import {
   loadProductUnitCosts,
   recordedUnitCost,
@@ -388,6 +390,15 @@ export class SyncService {
                 lock: { mode: 'pessimistic_write' },
               })
             : null;
+          // Returned and newly sold products are locked together, so this
+          // cannot block a sale that is waiting on the other half.
+          await lockProducts(
+            queryRunner.manager,
+            [...stampedReturns, ...(orderDto.items ?? [])].map((item) =>
+              item.productId ? String(item.productId) : null,
+            ),
+            user?.organizationId,
+          );
           if (lockedOriginal && exchangeShouldRestoreStock(lockedOriginal)) {
             lockedOriginal.exchangedAt = completedAt;
             lockedOriginal.returnedItems =
@@ -396,11 +407,11 @@ export class SyncService {
                 : lockedOriginal.returnedItems;
             await queryRunner.manager.save(OrderEntity, lockedOriginal);
 
-            await this.restoreReturnedStock(
-              queryRunner,
+            await returnSaleStock(
+              queryRunner.manager,
+              lockedOriginal,
               stampedReturns,
-              `from exchange of order ${lockedOriginal.orderNumber} (via sync fallback)`,
-              user?.organizationId,
+              { id: user?.id, name: cashierName ?? user?.name },
             );
           } else if (lockedOriginal?.status === OrderStatus.VOID) {
             this.logger.warn(
@@ -441,47 +452,30 @@ export class SyncService {
           return orderItem;
         });
 
-        await queryRunner.manager.save(OrderItemEntity, items);
-
-        // Update inventory (accept sale even if stock goes negative).
-        // Skip manual items (they have IDs starting with 'manual-').
-        // Sort by product id so parallel orders lock rows in the same order
-        // and don't deadlock each other.
-        const stockTotals = sumStockByProduct(
-          items
-            .map((item) => ({
-              productId: item.productId,
-              quantity: item.quantity,
-            }))
-            .filter(
-              (item) => item.productId && !item.productId.startsWith('manual-'),
-            ),
+        // The sale is always accepted. Stock stops at zero, and units that
+        // were not there are recorded for review in this same transaction.
+        const shortages = await takeSaleStock(
+          queryRunner.manager,
+          items,
+          savedOrder.organizationId,
         );
-
-        for (const productId of [...stockTotals.keys()].sort()) {
-          const quantity = stockTotals.get(productId) || 0;
-          const affected = await adjustTrackedStock(
-            queryRunner.manager,
-            productId,
-            -quantity,
-            user?.organizationId,
+        await queryRunner.manager.save(OrderItemEntity, items);
+        if (shortages.length > 0) {
+          await queryRunner.manager.insert(
+            InventoryShortage,
+            shortages.map((shortage) => ({
+              ...shortage,
+              organizationId: savedOrder.organizationId,
+              orderId: savedOrder.id,
+              orderNumber,
+              terminalName: terminal.name ?? null,
+              location: terminal.location ?? null,
+              cashierId: cashierUuid ?? null,
+              cashierName: cashierName ?? null,
+              soldAt: completedAt,
+              openQuantity: shortage.shortageQuantity,
+            })),
           );
-          if (affected > 0) continue;
-
-          const product = await queryRunner.manager.findOne(ProductEntity, {
-            where: user?.organizationId
-              ? { id: productId, organizationId: user.organizationId }
-              : { id: productId },
-          });
-          if (product?.infiniteStock) {
-            this.logger.log(
-              `Skipping inventory update for unlimited stock product: ${product.name}`,
-            );
-          } else {
-            this.logger.warn(
-              `Product not found for inventory update: ${productId}`,
-            );
-          }
         }
 
         // Process customer points
@@ -1174,66 +1168,5 @@ export class SyncService {
       : conditions;
 
     return queryRunner.manager.findOne(OrderEntity, { where });
-  }
-
-  private async restoreReturnedStock(
-    queryRunner: QueryRunner,
-    returnedItems: {
-      productId: string;
-      quantity: number;
-      name?: string;
-    }[],
-    contextLabel: string,
-    organizationId?: string | null,
-  ): Promise<number> {
-    let restoredCount = 0;
-
-    const ordered = [...returnedItems].sort((a, b) =>
-      (a.productId || '').localeCompare(b.productId || ''),
-    );
-    for (const returnedItem of ordered) {
-      if (
-        !returnedItem.productId ||
-        returnedItem.productId.startsWith('manual-')
-      ) {
-        continue;
-      }
-
-      const quantity = Math.max(0, Math.round(Number(returnedItem.quantity) || 0));
-      if (!quantity || quantity <= 0) {
-        continue;
-      }
-
-      const affected = await adjustTrackedStock(
-        queryRunner.manager,
-        returnedItem.productId,
-        quantity,
-        organizationId,
-      );
-      if (affected > 0) {
-        this.logger.log(
-          `Restored ${quantity} units of ${returnedItem.name || returnedItem.productId} (${returnedItem.productId}) ${contextLabel}`,
-        );
-        restoredCount++;
-        continue;
-      }
-
-      const returnedProduct = await queryRunner.manager.findOne(ProductEntity, {
-        where: organizationId
-          ? { id: returnedItem.productId, organizationId }
-          : { id: returnedItem.productId },
-      });
-      if (returnedProduct?.infiniteStock) {
-        this.logger.log(
-          `Skipping stock restoration for unlimited stock product: ${returnedItem.name || returnedProduct.name}`,
-        );
-      } else {
-        this.logger.warn(
-          `Product not found for exchange stock restoration: ${returnedItem.productId}`,
-        );
-      }
-    }
-
-    return restoredCount;
   }
 }

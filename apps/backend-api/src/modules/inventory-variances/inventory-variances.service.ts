@@ -16,6 +16,7 @@ import {
   adjustTrackedStock,
   toStockUnits,
 } from '../../common/stock-quantity';
+import { settleShortagesByCount } from '../../common/sale-stock';
 import {
   businessCalendarDay,
   businessTimeZone,
@@ -603,8 +604,23 @@ export class InventoryVariancesService implements OnModuleInit {
         // replaced by later stock movement.
         const snapshot = toStockUnits(count.systemQuantity);
         const counted = toStockUnits(count.countedQuantity);
-        const adjustment = counted - snapshot;
-        const nextQuantity = previousQuantity + adjustment;
+        // Sales after the count that ran out of stock took units the live
+        // quantity does not show, so those come off here.
+        const shortAfterCount = await settleShortagesByCount(
+          queryRunner.manager,
+          organizationId,
+          product.id,
+          count.createdAt,
+          user,
+        );
+        const target = previousQuantity + counted - snapshot - shortAfterCount;
+        const nextQuantity = Math.max(0, target);
+        const adjustment = nextQuantity - previousQuantity;
+        if (target < 0) {
+          this.logger.warn(
+            `Count for ${product.name} (${product.id}) works out to ${target}. Stock was set to 0.`,
+          );
+        }
         if (adjustment !== 0) {
           await adjustTrackedStock(
             queryRunner.manager,
@@ -654,7 +670,16 @@ export class InventoryVariancesService implements OnModuleInit {
     if (count.status !== 'PENDING') {
       throw new BadRequestException('Only a pending count can be cleared');
     }
-    await this.countsRepository.remove(count);
+    // Only while still pending: it may have been applied since it was read,
+    // and an applied count is the record of that stock change.
+    const removed = await this.countsRepository.delete({
+      id,
+      organizationId,
+      status: 'PENDING',
+    });
+    if (!removed.affected) {
+      throw new BadRequestException('Only a pending count can be cleared');
+    }
   }
 
   private async matchSummaryRows(
@@ -802,6 +827,16 @@ export class InventoryVariancesService implements OnModuleInit {
     let updated = 0;
     let unchanged = 0;
     try {
+      // Counts before products, the order used when counts are applied.
+      await queryRunner.manager.find(InventoryVarianceCount, {
+        where: {
+          organizationId,
+          status: 'PENDING',
+          productId: In(orderedIds),
+        },
+        order: { productId: 'ASC' },
+        lock: { mode: 'pessimistic_write' },
+      });
       for (const productId of orderedIds) {
         const product = await queryRunner.manager
           .createQueryBuilder(ProductEntity, 'product')
@@ -819,6 +854,13 @@ export class InventoryVariancesService implements OnModuleInit {
           productId,
           status: 'PENDING',
         });
+        await settleShortagesByCount(
+          queryRunner.manager,
+          organizationId,
+          productId,
+          null,
+          user,
+        );
         const adjustment = target - current;
         if (adjustment !== 0) {
           await adjustTrackedStock(

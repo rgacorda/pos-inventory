@@ -1,34 +1,38 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ArchivePanel } from "@/components/review/archive-panel";
 import { EditsPanel } from "@/components/review/edits-panel";
 import { ProblemsPanel } from "@/components/review/problems-panel";
+import { ShortagesPanel } from "@/components/review/shortages-panel";
+import { apiClient } from "@/lib/api-client";
 
-const SECTIONS = ["problems", "edited", "archive"] as const;
+const SECTIONS = ["shortages", "problems", "edited", "archive"] as const;
 type Section = (typeof SECTIONS)[number];
 
 function sectionFromLocation(): Section {
-  if (typeof window === "undefined") return "problems";
+  if (typeof window === "undefined") return "shortages";
   const requested = new URLSearchParams(window.location.search).get("section");
   return SECTIONS.includes(requested as Section)
     ? (requested as Section)
-    : "problems";
+    : "shortages";
 }
 
 export default function ReviewPage() {
   const router = useRouter();
   const [role, setRole] = useState<string | null>(null);
-  const [section, setSection] = useState<Section>("problems");
+  const [pendingShortages, setPendingShortages] = useState(0);
+  const [section, setSection] = useState<Section>("shortages");
 
   useEffect(() => {
     setSection(sectionFromLocation());
     try {
       const user = JSON.parse(localStorage.getItem("user") || "null");
-      if (!user || user.role === "MANAGER" || user.role === "CASHIER") {
-        router.replace(user?.role === "CASHIER" ? "/variance" : "/products");
+      if (!user || user.role === "CASHIER") {
+        router.replace(user ? "/variance" : "/products");
         return;
       }
       setRole(user.role);
@@ -36,6 +40,17 @@ export default function ReviewPage() {
       router.replace("/");
     }
   }, [router]);
+
+  const loadPending = useCallback(() => {
+    apiClient
+      .getPendingShortageCount()
+      .then(setPendingShortages)
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (role) loadPending();
+  }, [role, loadPending]);
 
   if (!role) {
     return (
@@ -46,14 +61,17 @@ export default function ReviewPage() {
   }
 
   const isAdmin = role === "ADMIN";
-  const active = !isAdmin && section !== "problems" ? "problems" : section;
+  // Managers review shortages. Profit problems, edits, and the archive are admin only.
+  const active = isAdmin ? section : "shortages";
 
   return (
     <div className="px-4 lg:px-6 space-y-6">
       <div>
         <h1 className="text-2xl sm:text-3xl font-bold">Review</h1>
         <p className="text-muted-foreground mt-1">
-          Profit problems, records that were edited, and anything archived.
+          {isAdmin
+            ? "Stock shortages, profit problems, records that were edited, and anything archived."
+            : "Sales that took more than the recorded stock."}
         </p>
       </div>
 
@@ -66,13 +84,26 @@ export default function ReviewPage() {
         }}
       >
         <TabsList>
-          <TabsTrigger value="problems">Problems</TabsTrigger>
+          <TabsTrigger value="shortages">
+            Shortages
+            {pendingShortages > 0 ? (
+              <Badge variant="destructive">{pendingShortages}</Badge>
+            ) : null}
+          </TabsTrigger>
+          {isAdmin ? <TabsTrigger value="problems">Problems</TabsTrigger> : null}
           {isAdmin ? <TabsTrigger value="edited">Edited</TabsTrigger> : null}
           {isAdmin ? <TabsTrigger value="archive">Archive</TabsTrigger> : null}
         </TabsList>
-        <TabsContent value="problems" className="pt-4">
-          {active === "problems" ? <ProblemsPanel /> : null}
+        <TabsContent value="shortages" className="pt-4">
+          {active === "shortages" ? (
+            <ShortagesPanel isAdmin={isAdmin} onChanged={loadPending} />
+          ) : null}
         </TabsContent>
+        {isAdmin ? (
+          <TabsContent value="problems" className="pt-4">
+            {active === "problems" ? <ProblemsPanel /> : null}
+          </TabsContent>
+        ) : null}
         {isAdmin ? (
           <TabsContent value="edited" className="pt-4">
             {active === "edited" ? <EditsPanel /> : null}

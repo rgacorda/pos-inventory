@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { newRequestId } from "@/lib/utils";
 import { apiClient } from "@/lib/api-client";
 import {
   formatStockQuantity,
@@ -143,6 +144,8 @@ export default function SuppliersPage() {
   const [productQuantities, setProductQuantities] = useState<Record<string, string>>({});
   const [productQuantityTypes, setProductQuantityTypes] = useState<Record<string, QuantityType>>({});
   const [submittingPendingDelivery, setSubmittingPendingDelivery] = useState(false);
+  // One per selection, so sending it again saves one delivery.
+  const [deliveryRequestId, setDeliveryRequestId] = useState(newRequestId);
 
   const [isIncentiveDialogOpen, setIsIncentiveDialogOpen] = useState(false);
   const [incentiveSupplier, setIncentiveSupplier] = useState<Supplier | null>(null);
@@ -268,6 +271,7 @@ export default function SuppliersPage() {
     setSelectedProductIds([]);
     setProductQuantities({});
     setProductQuantityTypes({});
+    setDeliveryRequestId(newRequestId());
   };
 
   const getDefaultQuantityType = (product: SupplierProduct): QuantityType =>
@@ -455,6 +459,7 @@ export default function SuppliersPage() {
     try {
       setSubmittingPendingDelivery(true);
       await apiClient.createInventoryDelivery({
+        clientRequestId: deliveryRequestId,
         supplierId: productsSupplier.id,
         deliveryDate: new Date().toISOString(),
         totalCost,

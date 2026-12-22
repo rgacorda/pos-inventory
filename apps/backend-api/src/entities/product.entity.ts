@@ -9,11 +9,13 @@ import {
   ManyToOne,
   JoinColumn,
   Unique,
+  Check,
 } from 'typeorm';
 
 @Entity('products')
 @Index('IDX_products_org_updated', ['organizationId', 'updatedAt'])
 @Unique('UQ_products_organization_sku', ['organizationId', 'sku'])
+@Check('CHK_products_stock_non_negative', '"stockQuantity" >= 0')
 export class ProductEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;

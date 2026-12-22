@@ -24,10 +24,10 @@ import { CreateOrderDto, CreateOrderItemDto, UpdateOrderDto, ExchangeOrderDto } 
 import { UserRole, OrderStatus, PaymentStatus } from '@pos/shared-types';
 import { requireOrganizationId } from '../../common/organization-scope';
 import {
-  adjustTrackedStock,
   capReturnedLines,
   quantitiesStillSold,
 } from '../../common/stock-quantity';
+import { returnSaleStock } from '../../common/sale-stock';
 import {
   loadProductUnitCosts,
   recordedUnitCost,
@@ -143,6 +143,8 @@ export class OrdersService {
         sku: line.sku,
         name: line.name,
         quantity: settled.quantity,
+        // Orders created here never take stock, so a void must not add any.
+        stockDeducted: 0,
         unitPrice: settled.unitPrice,
         unitCost: recordedUnitCost(line.productId, line.unitCost, unitCosts),
         taxRate: settled.taxRate,
@@ -912,25 +914,56 @@ export class OrdersService {
     updateOrderDto: UpdateOrderDto,
     requestingUser: any,
   ) {
-    const order = await this.findOne(id, requestingUser);
+    await this.findOne(id, requestingUser);
 
-    // Only allow status updates
-    if (updateOrderDto.status) {
-      order.status = updateOrderDto.status;
+    return this.changeLocked(id, (order) => {
+      if (updateOrderDto.status && updateOrderDto.status !== order.status) {
+        // A sale has taken stock, so its status only changes through void or
+        // exchange, which return that stock.
+        if (
+          order.status === OrderStatus.VOID ||
+          updateOrderDto.status === OrderStatus.VOID ||
+          isSaleStatus(order.status)
+        ) {
+          throw new BadRequestException(
+            'Use void or exchange to change a sale, so its stock is returned.',
+          );
+        }
+        order.status = updateOrderDto.status;
 
-      if (updateOrderDto.status === OrderStatus.COMPLETED) {
-        order.completedAt = new Date();
+        if (updateOrderDto.status === OrderStatus.COMPLETED) {
+          order.completedAt = new Date();
+        }
       }
-    }
 
-    if (updateOrderDto.discountAmount !== undefined) {
-      order.discountAmount = updateOrderDto.discountAmount;
-      // Recalculate total
-      order.totalAmount =
-        order.subtotal + order.taxAmount - order.discountAmount;
-    }
+      if (updateOrderDto.discountAmount !== undefined) {
+        order.discountAmount = updateOrderDto.discountAmount;
+        // Recalculate total
+        order.totalAmount =
+          Number(order.subtotal) +
+          Number(order.taxAmount) -
+          order.discountAmount;
+      }
+    });
+  }
 
-    return this.ordersRepository.save(order);
+  /**
+   * Changes an order while it is locked. Saving a copy that was read earlier
+   * could undo a void that finished in between.
+   */
+  private changeLocked(
+    id: string,
+    change: (order: OrderEntity) => void,
+  ): Promise<OrderEntity> {
+    return this.dataSource.transaction(async (manager) => {
+      const order = await manager.findOne(OrderEntity, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!order) throw new NotFoundException('Order not found');
+      change(order);
+      return manager.save(order);
+    });
   }
 
   async remove(id: string, requestingUser: any) {
@@ -972,14 +1005,14 @@ export class OrdersService {
   }
 
   async syncOrder(id: string, requestingUser: any) {
-    const order = await this.findOne(id, requestingUser);
+    await this.findOne(id, requestingUser);
 
-    order.syncedAt = new Date();
-    if (order.status === OrderStatus.COMPLETED) {
-      order.status = OrderStatus.SYNCED;
-    }
-
-    return this.ordersRepository.save(order);
+    return this.changeLocked(id, (order) => {
+      order.syncedAt = new Date();
+      if (order.status === OrderStatus.COMPLETED) {
+        order.status = OrderStatus.SYNCED;
+      }
+    });
   }
 
   async voidOrder(id: string, requestingUser: any) {
@@ -1030,10 +1063,11 @@ export class OrdersService {
         : lockedOrder.exchangedAt
           ? quantitiesStillSold(items, lockedOrder.returnedItems || [])
           : items;
-      const restoredCount = await this.restoreStock(
+      const restoredCount = await returnSaleStock(
         queryRunner.manager,
+        lockedOrder,
         stockLines,
-        lockedOrder.organizationId,
+        requestingUser,
       );
       await this.refundCompletedPayments(queryRunner.manager, lockedOrder);
       await this.reverseLoyalty(queryRunner.manager, lockedOrder);
@@ -1211,10 +1245,11 @@ export class OrdersService {
         `Exchanging order ${lockedOrder.orderNumber} — restoring stock for ${returnedItems.length} returned item(s)`,
       );
 
-      const restoredCount = await this.restoreStock(
+      const restoredCount = await returnSaleStock(
         queryRunner.manager,
+        lockedOrder,
         returnedItems,
-        lockedOrder.organizationId,
+        requestingUser,
       );
 
       lockedOrder.exchangedAt = dto.exchangedAt ? new Date(dto.exchangedAt) : new Date();
@@ -1242,49 +1277,6 @@ export class OrdersService {
     } finally {
       await queryRunner.release();
     }
-  }
-
-  private async restoreStock(
-    manager: EntityManager,
-    items: Array<{ productId?: string; quantity?: unknown; name?: string }>,
-    organizationId?: string | null,
-  ) {
-    const lines = (items || []).filter(
-      (item) => item.productId && !String(item.productId).startsWith('manual-'),
-    );
-    const totals = new Map(
-      quantitiesStillSold(lines).map((line) => [line.productId, line.quantity]),
-    );
-    let restored = 0;
-    for (const productId of [...totals.keys()].sort()) {
-      const quantity = totals.get(productId) || 0;
-      const affected = await adjustTrackedStock(
-        manager,
-        productId,
-        quantity,
-        organizationId,
-      );
-      if (affected > 0) {
-        this.logger.log(`Restored ${quantity} units of product ${productId}`);
-        restored += 1;
-        continue;
-      }
-      const product = await manager.findOne(ProductEntity, {
-        where: organizationId
-          ? { id: productId, organizationId }
-          : { id: productId },
-      });
-      if (product?.infiniteStock) {
-        this.logger.log(
-          `Skipping stock restoration for unlimited stock product: ${product.name}`,
-        );
-      } else {
-        this.logger.warn(
-          `Product not found for stock restoration: ${productId}`,
-        );
-      }
-    }
-    return restored;
   }
 
   /**

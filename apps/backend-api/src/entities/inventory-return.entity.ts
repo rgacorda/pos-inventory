@@ -21,6 +21,11 @@ export interface InventoryReturnItem {
 }
 
 @Entity('inventory_returns')
+@Index(
+  'UQ_inventory_returns_client_request',
+  ['organizationId', 'clientRequestId'],
+  { unique: true },
+)
 export class InventoryReturn {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -28,6 +33,10 @@ export class InventoryReturn {
   @Column({ type: 'uuid' })
   @Index()
   organizationId: string;
+
+  /** Sent by the form, so submitting it twice saves one record. */
+  @Column({ type: 'uuid', nullable: true })
+  clientRequestId: string | null;
 
   @Column()
   supplier: string;

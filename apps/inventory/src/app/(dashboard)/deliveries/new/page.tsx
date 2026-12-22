@@ -83,7 +83,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import { cn } from "@/lib/utils";
+import { cn, newRequestId } from "@/lib/utils";
 import {
   DeliveryReturnsSection,
   ReturnResolutionSelection,
@@ -162,6 +162,8 @@ export default function NewDeliveryPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  // One per form, so sending it again cannot add the stock twice.
+  const [clientRequestId] = useState(newRequestId);
   const [items, setItems] = useState<DeliveryItem[]>([]);
   const [returnResolutions, setReturnResolutions] = useState<
     ReturnResolutionSelection[]
@@ -584,6 +586,7 @@ export default function NewDeliveryPage() {
 
       await apiClient.createInventoryDelivery({
         ...formData,
+        clientRequestId,
         deliveryDate: deliveryDate.toISOString(),
         totalCost: parseFloat(formData.totalCost),
         discountAmount: parseFloat(formData.discountAmount) || 0,

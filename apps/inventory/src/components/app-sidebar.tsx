@@ -134,7 +134,6 @@ const data = {
           title: "Review",
           url: "/review",
           icon: IconListCheck,
-          excludedRoles: ["MANAGER"],
         },
         {
           title: "Terminals",

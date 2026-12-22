@@ -43,6 +43,10 @@ export class ReturnItemDto {
 
 export class CreateInventoryReturnDto {
   @IsUUID()
+  @IsOptional()
+  clientRequestId?: string;
+
+  @IsUUID()
   supplierId: string;
 
   @IsUUID()

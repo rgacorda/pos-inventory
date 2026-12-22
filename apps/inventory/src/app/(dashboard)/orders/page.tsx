@@ -306,6 +306,14 @@ export default function OrdersPage() {
     }
   };
 
+  // Review links here with ?order=<id> to show the original sale.
+  useEffect(() => {
+    const orderId = new URLSearchParams(window.location.search).get("order");
+    if (!orderId) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    openOrder(orderId);
+  }, []);
+
   const viewOrderDetails = (order: any) => {
     setSelectedOrder(null);
     openOrder(order.id);

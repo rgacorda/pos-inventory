@@ -1,0 +1,74 @@
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsISO8601,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
+import { Type } from 'class-transformer';
+import { SHORTAGE_STATUSES } from '../../../entities/inventory-shortage.entity';
+import type { ShortageStatus } from '../../../entities/inventory-shortage.entity';
+
+export class ListShortagesDto {
+  @IsISO8601()
+  @IsOptional()
+  startDate?: string;
+
+  @IsISO8601()
+  @IsOptional()
+  endDate?: string;
+
+  @IsIn(SHORTAGE_STATUSES)
+  @IsOptional()
+  status?: ShortageStatus;
+
+  @IsUUID()
+  @IsOptional()
+  cashierId?: string;
+
+  /** Matches product name, SKU, barcode, or order number. */
+  @IsString()
+  @MaxLength(200)
+  @IsOptional()
+  search?: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  page?: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  @IsOptional()
+  limit?: number;
+}
+
+export class ShortageNoteDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(1000)
+  note: string;
+}
+
+export class ShortageActionDto {
+  @IsString()
+  @MaxLength(1000)
+  @IsOptional()
+  note?: string;
+}
+
+export class ResolveShortageDto extends ShortageActionDto {
+  /** Also take the units still open off current stock. */
+  @IsBoolean()
+  @IsOptional()
+  deductStock?: boolean;
+}

@@ -1,3 +1,4 @@
+import { isUUID } from 'class-validator';
 import {
   BadRequestException,
   ForbiddenException,
@@ -7,7 +8,6 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { InventoryDelivery } from '../../entities/inventory-delivery.entity';
-import { InventoryReturn } from '../../entities/inventory-return.entity';
 import { ProductEntity } from '../../entities/product.entity';
 import { Supplier } from '../../entities/supplier.entity';
 import { InventoryReturnsService } from '../inventory-returns/inventory-returns.service';
@@ -19,9 +19,11 @@ import {
 } from '@pos/shared-utils';
 import {
   adjustTrackedStock,
+  batchStockMoves,
   sumStockByProduct,
   toStockUnits,
 } from '../../common/stock-quantity';
+import { saveOnce } from '../../common/client-request';
 import {
   isNewestCostUpdate,
   type DeliveryCostStamp,
@@ -131,57 +133,79 @@ export class InventoryDeliveriesService {
     createDto: any,
     user?: { id?: string; userId?: string; name?: string; email?: string },
   ): Promise<InventoryDelivery> {
-    delete createDto.createdByUserId;
-    delete createDto.createdByName;
+    this.dropServerFields(createDto);
+    const { organizationId } = createDto;
+    const clientRequestId: string | null = createDto.clientRequestId || null;
+    if (clientRequestId && !isUUID(clientRequestId)) {
+      throw new BadRequestException('clientRequestId must be a UUID');
+    }
+    createDto.clientRequestId = clientRequestId;
     createDto.createdByUserId = user?.id || user?.userId || null;
     createDto.createdByName = user?.name || user?.email || null;
 
-    await this.resolveSupplierLink(createDto, createDto.organizationId);
+    await this.resolveSupplierLink(createDto, organizationId);
     if (Array.isArray(createDto.items)) {
       createDto.items = this.normalizeItemQuantities(createDto.items);
     }
-
     const requestedResolutions = this.extractRequestedResolutions(createDto);
-    const preparedResolutions =
-      await this.inventoryReturnsService.prepareDeliveryResolutions(
-        createDto.organizationId,
-        createDto.supplierId || null,
-        requestedResolutions,
-      );
 
-    this.applyReturnTotals(createDto, preparedResolutions);
+    return saveOnce({
+      requestId: clientRequestId,
+      label: 'delivery',
+      items: createDto.items || [],
+      itemsOf: (saved) => saved.items || [],
+      find: () =>
+        this.deliveryRepository.findOne({
+          where: { organizationId, clientRequestId: clientRequestId! },
+        }),
+      save: () =>
+        this.inStockTransaction(async (manager) => {
+          await this.inventoryReturnsService.lockForDelivery(
+            manager,
+            organizationId,
+            null,
+            requestedResolutions.map((item) => item.returnId).filter(Boolean),
+          );
+          const preparedResolutions =
+            await this.inventoryReturnsService.prepareDeliveryResolutions(
+              organizationId,
+              createDto.supplierId || null,
+              requestedResolutions,
+              undefined,
+              manager,
+            );
+          this.applyReturnTotals(createDto, preparedResolutions);
 
-    const delivery = this.deliveryRepository.create(createDto);
-    return this.deliveryRepository.manager.transaction(async (manager) => {
-      const savedDelivery = (await manager.save(
-        delivery,
-      )) as unknown as InventoryDelivery;
+          const savedDelivery = (await manager.save(
+            this.deliveryRepository.create(createDto),
+          )) as unknown as InventoryDelivery;
 
-      await this.lockProductsInOrder(manager, savedDelivery.organizationId, [
-        ...(savedDelivery.items || []).map((item) => item.productId),
-        ...this.resolutionProductIds(preparedResolutions),
-      ]);
+          await this.lockProductsInOrder(manager, organizationId, [
+            ...(savedDelivery.items || []).map((item) => item.productId),
+            ...this.resolutionProductIds(preparedResolutions),
+          ]);
 
-      if (savedDelivery.status === 'RECEIVED') {
-        await this.applyStockChange(
-          manager,
-          [],
-          savedDelivery.items || [],
-          savedDelivery.organizationId,
-          savedDelivery.supplierId,
-          savedDelivery,
-        );
-      }
+          if (savedDelivery.status === 'RECEIVED') {
+            await this.applyStockChange(
+              manager,
+              [],
+              savedDelivery.items || [],
+              organizationId,
+              savedDelivery.supplierId,
+              savedDelivery,
+            );
+          }
 
-      await this.inventoryReturnsService.syncDeliveryResolutions(
-        savedDelivery.organizationId,
-        savedDelivery.id,
-        preparedResolutions,
-        savedDelivery.status === 'RECEIVED',
-        manager,
-      );
+          await this.inventoryReturnsService.syncDeliveryResolutions(
+            organizationId,
+            savedDelivery.id,
+            preparedResolutions,
+            savedDelivery.status === 'RECEIVED',
+            manager,
+          );
 
-      return savedDelivery;
+          return savedDelivery;
+        }),
     });
   }
 
@@ -197,99 +221,75 @@ export class InventoryDeliveriesService {
       role?: string;
     },
   ): Promise<InventoryDelivery> {
-    const delivery = await this.findOne(id, organizationId);
-    if (delivery.deletedAt) {
-      throw new BadRequestException(
-        'Archived deliveries cannot be edited. Restore the delivery first.',
-      );
-    }
-    // Used for the edit log. Stock uses the row locked inside the
-    // transaction, so a second save of this delivery cannot add the same
-    // units again.
-    const oldItems = delivery.items || [];
-
+    this.dropServerFields(updateDto);
+    delete updateDto.organizationId;
+    delete updateDto.clientRequestId;
     await this.resolveSupplierLink(updateDto, organizationId);
     if (Array.isArray(updateDto.items)) {
       updateDto.items = this.normalizeItemQuantities(updateDto.items);
     }
 
-    const requestedResolutions =
-      'returnResolutions' in updateDto
-        ? this.extractRequestedResolutions(updateDto)
-        : (delivery.returnResolutions || []).map((resolution) => ({
-            returnId: resolution.returnId,
-            action: resolution.action,
-            replacementItems: resolution.replacementItems,
-          }));
-
-    const supplierId =
-      'supplierId' in updateDto
-        ? updateDto.supplierId || null
-        : delivery.supplierId;
-
-    const preparedResolutions =
-      await this.inventoryReturnsService.prepareDeliveryResolutions(
-        organizationId,
-        supplierId,
-        requestedResolutions,
-        delivery.id,
-      );
-
-    const itemsForTotal =
-      updateDto.items !== undefined ? updateDto.items : delivery.items;
-    const discountForTotal =
-      updateDto.discountAmount !== undefined
-        ? updateDto.discountAmount
-        : delivery.discountAmount;
-    this.applyReturnTotals(
-      updateDto,
-      preparedResolutions,
-      itemsForTotal,
-      discountForTotal,
-    );
-
-    // The server owns this log and the creator. A client cannot invent,
-    // erase, or reassign either.
-    delete updateDto.editHistory;
-    delete updateDto.createdByUserId;
-    delete updateDto.createdByName;
-    if (updateDto.items !== undefined) {
-      this.recordItemEdits(delivery, oldItems, updateDto.items, user);
-    }
-
-    Object.assign(delivery, updateDto);
-
-    return this.deliveryRepository.manager.transaction(async (manager) => {
-      // Lock this delivery before reading the quantities stock was based on.
-      // Otherwise two people saving it can each add stock from the same old quantity.
-      const locked = await manager.findOne(InventoryDelivery, {
-        where: { id, organizationId },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!locked) {
-        throw new NotFoundException('Delivery not found');
-      }
-      if (locked.deletedAt) {
+    return this.inStockTransaction(async (manager) => {
+      // Everything below works from the locked row, so two people saving
+      // this delivery cannot each move stock from the same old quantities.
+      const delivery = await this.lockDelivery(manager, id, organizationId);
+      if (delivery.deletedAt) {
         throw new BadRequestException(
           'Archived deliveries cannot be edited. Restore the delivery first.',
         );
       }
-      const previousItems = locked.items || [];
-      const previousStatus = locked.status;
+      const previousItems = delivery.items || [];
+      const previousStatus = delivery.status;
 
-      const updatedDelivery = (await manager.save(
-        delivery,
-      )) as unknown as InventoryDelivery;
+      const requestedResolutions =
+        'returnResolutions' in updateDto
+          ? this.extractRequestedResolutions(updateDto)
+          : (delivery.returnResolutions || []).map((resolution) => ({
+              returnId: resolution.returnId,
+              action: resolution.action,
+              replacementItems: resolution.replacementItems,
+            }));
+      const supplierId =
+        'supplierId' in updateDto
+          ? updateDto.supplierId || null
+          : delivery.supplierId;
 
-      const linkedReturns = await manager.find(InventoryReturn, {
-        where: { organizationId, resolvedDeliveryId: updatedDelivery.id },
-      });
+      const lockedReturns = await this.inventoryReturnsService.lockForDelivery(
+        manager,
+        organizationId,
+        delivery.id,
+        requestedResolutions.map((item) => item.returnId).filter(Boolean),
+      );
+      const preparedResolutions =
+        await this.inventoryReturnsService.prepareDeliveryResolutions(
+          organizationId,
+          supplierId,
+          requestedResolutions,
+          delivery.id,
+          manager,
+        );
+
+      this.applyReturnTotals(
+        updateDto,
+        preparedResolutions,
+        updateDto.items !== undefined ? updateDto.items : delivery.items,
+        updateDto.discountAmount !== undefined
+          ? updateDto.discountAmount
+          : delivery.discountAmount,
+      );
+
+      if (updateDto.items !== undefined) {
+        this.recordItemEdits(delivery, previousItems, updateDto.items, user);
+      }
+      Object.assign(delivery, updateDto);
+
+      const updatedDelivery = await manager.save(delivery);
+
       await this.lockProductsInOrder(manager, organizationId, [
         ...previousItems.map((item) => item.productId),
-        ...oldItems.map((item) => item.productId),
         ...(updatedDelivery.items || []).map((item) => item.productId),
         ...this.resolutionProductIds(preparedResolutions),
-        ...linkedReturns.flatMap((record) =>
+        ...lockedReturns.flatMap((record) =>
           (record.replacementItems || []).map((item) => item.productId),
         ),
       ]);
@@ -338,6 +338,46 @@ export class InventoryDeliveriesService {
 
       return updatedDelivery;
     });
+  }
+
+  /** Fields the server owns. A request cannot set, reassign, or erase them. */
+  private dropServerFields(dto: Record<string, unknown>) {
+    for (const key of [
+      'id',
+      'editHistory',
+      'editHistoryDismissedAt',
+      'createdByUserId',
+      'createdByName',
+      'deletedAt',
+      'deletedByUserId',
+      'deletedByName',
+      'createdAt',
+      'updatedAt',
+    ]) {
+      delete dto[key];
+    }
+  }
+
+  private async lockDelivery(
+    manager: EntityManager,
+    id: string,
+    organizationId: string,
+  ) {
+    const delivery = await manager.findOne(InventoryDelivery, {
+      where: { id, organizationId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!delivery) throw new NotFoundException('Delivery not found');
+    return delivery;
+  }
+
+  /** One transaction whose stock moves are applied as a net change per product. */
+  private inStockTransaction<T>(
+    work: (manager: EntityManager) => Promise<T>,
+  ): Promise<T> {
+    return this.deliveryRepository.manager.transaction((manager) =>
+      batchStockMoves(manager, () => work(manager)),
+    );
   }
 
   /**
@@ -779,18 +819,20 @@ export class InventoryDeliveriesService {
     user?: { role?: string },
   ) {
     this.assertAdmin(user);
-    const delivery = await this.findOne(id, organizationId);
-    const history = delivery.editHistory || [];
-    if (history.length === 0) {
-      return delivery;
-    }
+    await this.deliveryRepository.manager.transaction(async (manager) => {
+      const delivery = await this.lockDelivery(manager, id, organizationId);
+      const history = delivery.editHistory || [];
+      if (history.length === 0) return;
 
-    const latest = history.reduce(
-      (max, entry) => (entry.editedAt > max ? entry.editedAt : max),
-      history[0].editedAt,
-    );
-    delivery.editHistoryDismissedAt = new Date(new Date(latest).getTime() + 1000);
-    await this.deliveryRepository.save(delivery);
+      const latest = history.reduce(
+        (max, entry) => (entry.editedAt > max ? entry.editedAt : max),
+        history[0].editedAt,
+      );
+      delivery.editHistoryDismissedAt = new Date(
+        new Date(latest).getTime() + 1000,
+      );
+      await manager.save(delivery);
+    });
     return this.findOne(id, organizationId);
   }
 
@@ -799,28 +841,32 @@ export class InventoryDeliveriesService {
     organizationId: string,
     user: { id?: string; userId?: string; name?: string; email?: string },
   ) {
-    const delivery = await this.findOne(id, organizationId);
-    if (delivery.deletedAt) {
-      throw new BadRequestException('Delivery is already archived');
-    }
+    await this.deliveryRepository.manager.transaction(async (manager) => {
+      const delivery = await this.lockDelivery(manager, id, organizationId);
+      if (delivery.deletedAt) {
+        throw new BadRequestException('Delivery is already archived');
+      }
 
-    delivery.deletedAt = new Date();
-    delivery.deletedByUserId = user.id || user.userId || null;
-    delivery.deletedByName = user.name || user.email || 'Unknown user';
-    await this.deliveryRepository.save(delivery);
+      delivery.deletedAt = new Date();
+      delivery.deletedByUserId = user.id || user.userId || null;
+      delivery.deletedByName = user.name || user.email || 'Unknown user';
+      await manager.save(delivery);
+    });
     return { message: 'Delivery archived' };
   }
 
   async restore(id: string, organizationId: string) {
-    const delivery = await this.findOne(id, organizationId);
-    if (!delivery.deletedAt) {
-      throw new BadRequestException('Delivery is not archived');
-    }
+    await this.deliveryRepository.manager.transaction(async (manager) => {
+      const delivery = await this.lockDelivery(manager, id, organizationId);
+      if (!delivery.deletedAt) {
+        throw new BadRequestException('Delivery is not archived');
+      }
 
-    delivery.deletedAt = null;
-    delivery.deletedByUserId = null;
-    delivery.deletedByName = null;
-    await this.deliveryRepository.save(delivery);
+      delivery.deletedAt = null;
+      delivery.deletedByUserId = null;
+      delivery.deletedByName = null;
+      await manager.save(delivery);
+    });
     return this.findOne(id, organizationId);
   }
 
@@ -833,16 +879,24 @@ export class InventoryDeliveriesService {
       );
     }
 
-    await this.deliveryRepository.manager.transaction(async (manager) => {
+    await this.inStockTransaction(async (manager) => {
       const locked = await manager.findOne(InventoryDelivery, {
         where: { id, organizationId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!locked) return;
+      if (!locked.deletedAt) {
+        throw new BadRequestException(
+          'Archive the delivery before permanently deleting it',
+        );
+      }
 
-      const linkedReturns = await manager.find(InventoryReturn, {
-        where: { organizationId, resolvedDeliveryId: locked.id },
-      });
+      const linkedReturns = await this.inventoryReturnsService.lockForDelivery(
+        manager,
+        organizationId,
+        locked.id,
+        [],
+      );
       await this.lockProductsInOrder(manager, organizationId, [
         ...(locked.items || []).map((item) => item.productId),
         ...linkedReturns.flatMap((record) =>

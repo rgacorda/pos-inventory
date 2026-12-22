@@ -852,9 +852,12 @@ All services should show "running" status.
 
 ### Step 6.2: Initialize Database
 
-Run database migrations:
+Back up the database, then start the backend. Migrations in
+`apps/backend-api/src/migrations` run once each at startup:
 ```bash
-docker compose exec backend npm run migration:run
+docker compose exec -T postgres pg_dump -U pos_user pos_db > backup.sql
+docker compose up -d backend
+docker compose logs backend
 ```
 
 Seed initial data (if you have seed script):

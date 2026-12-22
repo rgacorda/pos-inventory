@@ -1,5 +1,7 @@
 import { registerAs } from '@nestjs/config';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
+import { NonNegativeStock1797897600000 } from '../migrations/1797897600000-non-negative-stock';
+import { ClientRequestIds1797897700000 } from '../migrations/1797897700000-client-request-ids';
 
 export default registerAs(
   'database',
@@ -7,6 +9,9 @@ export default registerAs(
     type: 'postgres',
     url: process.env.DATABASE_URL,
     entities: [__dirname + '/../**/*.entity{.ts,.js}'],
+    // Applied once each at startup, before synchronize.
+    migrations: [NonNegativeStock1797897600000, ClientRequestIds1797897700000],
+    migrationsRun: true,
     synchronize: process.env.TYPEORM_SYNCHRONIZE === 'true' || process.env.NODE_ENV === 'development',
     logging: process.env.NODE_ENV === 'development',
     // Connection pool configuration for handling multiple POS terminal polling

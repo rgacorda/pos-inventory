@@ -10,6 +10,11 @@ import {
 } from 'typeorm';
 
 @Entity('inventory_deliveries')
+@Index(
+  'UQ_inventory_deliveries_client_request',
+  ['organizationId', 'clientRequestId'],
+  { unique: true },
+)
 export class InventoryDelivery {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -17,6 +22,10 @@ export class InventoryDelivery {
   @Column({ type: 'uuid' })
   @Index()
   organizationId: string;
+
+  /** Sent by the form, so submitting it twice saves one record. */
+  @Column({ type: 'uuid', nullable: true })
+  clientRequestId: string | null;
 
   /**
    * Denormalized supplier name, kept for backward compatibility with

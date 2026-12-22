@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { ProductEntity } from '../entities/product.entity';
 
@@ -77,11 +78,47 @@ export function quantitiesStillSold(
   return remaining;
 }
 
+type StockBatch = Map<string, { delta: number; organizationId?: string | null }>;
+const batches = new WeakMap<EntityManager, StockBatch>();
+
+/**
+ * Collects the stock moves made with this manager and applies the net change
+ * per product at the end. Editing a delivery takes replacement units out and
+ * puts the new ones in; only the difference should have to be in stock.
+ */
+export async function batchStockMoves<T>(
+  manager: EntityManager,
+  work: () => Promise<T>,
+): Promise<T> {
+  if (batches.has(manager)) return work();
+  const batch: StockBatch = new Map();
+  batches.set(manager, batch);
+  let result: T;
+  try {
+    result = await work();
+  } finally {
+    batches.delete(manager);
+  }
+  for (const productId of [...batch.keys()].sort()) {
+    const move = batch.get(productId)!;
+    await adjustTrackedStock(
+      manager,
+      productId,
+      move.delta,
+      move.organizationId,
+    );
+  }
+  return result;
+}
+
 /**
  * Adds `delta` to stockQuantity in one UPDATE (`stockQuantity = stockQuantity + delta`).
  * Unlimited products are skipped. The row is not read and written back, so a
  * sale that commits in between cannot be overwritten. The same statement moves
  * `updatedAt`, which lets the POS catalog pick up the new quantity.
+ *
+ * A change that would leave less than zero is rejected. Sales never reach
+ * that point: takeSaleStock only takes what is there.
  */
 export async function adjustTrackedStock(
   manager: EntityManager,
@@ -92,11 +129,25 @@ export async function adjustTrackedStock(
   const units = toStockUnits(delta);
   if (!productId || units === 0 || !Number.isInteger(units)) return 0;
 
+  const batch = batches.get(manager);
+  if (batch) {
+    const queued = batch.get(productId);
+    batch.set(productId, {
+      delta: (queued?.delta ?? 0) + units,
+      organizationId,
+    });
+    return 1;
+  }
+
   let whereSql = '"id" = :id AND "infiniteStock" = false';
   const params: Record<string, unknown> = { id: productId };
   if (organizationId) {
     whereSql += ' AND "organizationId" = :organizationId';
     params.organizationId = organizationId;
+  }
+  if (units < 0) {
+    whereSql += ' AND "stockQuantity" >= :needed';
+    params.needed = -units;
   }
 
   const result = await manager
@@ -107,5 +158,19 @@ export async function adjustTrackedStock(
     })
     .where(whereSql, params)
     .execute();
-  return result.affected ?? 0;
+  const affected = result.affected ?? 0;
+  if (affected === 0 && units < 0) {
+    const product = await manager.findOne(ProductEntity, {
+      where: organizationId
+        ? { id: productId, organizationId }
+        : { id: productId },
+      select: { id: true, name: true, stockQuantity: true, infiniteStock: true },
+    });
+    if (product && !product.infiniteStock) {
+      throw new BadRequestException(
+        `${product.name} has only ${product.stockQuantity} in stock, so ${-units} cannot be removed. Correct its stock with a count first.`,
+      );
+    }
+  }
+  return affected;
 }

@@ -37,6 +37,13 @@ export class OrderItemEntity {
   @Column({ type: 'int' })
   quantity: number;
 
+  /**
+   * Units this line took from stock. Less than quantity when the sale was
+   * short. Null on lines saved before this was recorded, which took it all.
+   */
+  @Column({ type: 'int', nullable: true })
+  stockDeducted: number | null;
+
   @Column({ type: 'decimal', precision: 10, scale: 2 })
   unitPrice: number;
 

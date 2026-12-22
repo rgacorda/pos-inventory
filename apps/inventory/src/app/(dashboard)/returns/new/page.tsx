@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { newRequestId } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 import { apiClient } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
@@ -81,6 +82,8 @@ export default function NewInventoryReturnPage() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [deliveries, setDeliveries] = useState<InventoryDelivery[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  // One per form, so sending it again cannot deduct the stock twice.
+  const [clientRequestId] = useState(newRequestId);
 
   const [isCreateSupplierDialogOpen, setIsCreateSupplierDialogOpen] =
     useState(false);
@@ -195,6 +198,7 @@ export default function NewInventoryReturnPage() {
     try {
       setSubmitting(true);
       await apiClient.createInventoryReturn({
+        clientRequestId,
         supplierId: formData.supplierId,
         deliveryId: formData.deliveryId || undefined,
         reason: formData.reason || undefined,

@@ -13,6 +13,47 @@ type SessionUser = {
   mustChangePassword?: boolean;
 };
 
+export type ShortageStatus =
+  | "PENDING"
+  | "ACKNOWLEDGED"
+  | "RESOLVED"
+  | "DISMISSED";
+
+export interface InventoryShortage {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  productId: string;
+  productName: string;
+  sku: string | null;
+  barcode: string | null;
+  terminalName: string | null;
+  location: string | null;
+  cashierName: string | null;
+  soldAt: string;
+  quantitySold: number;
+  stockBefore: number;
+  quantityDeducted: number;
+  shortageQuantity: number;
+  openQuantity: number;
+  status: ShortageStatus;
+  resolution: string | null;
+  activity: Array<{
+    at: string;
+    userName: string;
+    action: string;
+    note?: string;
+  }>;
+}
+
+export interface ShortagePage {
+  data: InventoryShortage[];
+  total: number;
+  shortageUnits: number;
+  openUnits: number;
+  cashiers: Array<{ id: string; name: string | null }>;
+}
+
 class APIClient {
   private client: AxiosInstance;
   private accessToken: string | null = null;
@@ -358,6 +399,68 @@ class APIClient {
 
   async voidOrder(orderId: string) {
     const response = await this.client.post(`/orders/${orderId}/void`);
+    return response.data;
+  }
+
+  // Inventory shortages API
+  async getInventoryShortages(filters: {
+    page: number;
+    limit: number;
+    status?: ShortageStatus;
+    cashierId?: string;
+    search?: string;
+    startDate?: string;
+    endDate?: string;
+  }): Promise<ShortagePage> {
+    const response = await this.client.get("/inventory-shortages", {
+      params: filters,
+    });
+    return response.data;
+  }
+
+  async getPendingShortageCount(): Promise<number> {
+    const response = await this.client.get(
+      "/inventory-shortages/pending-count",
+    );
+    return Number(response.data?.count) || 0;
+  }
+
+  async acknowledgeShortage(
+    id: string,
+    note?: string,
+  ): Promise<InventoryShortage> {
+    const response = await this.client.post(
+      `/inventory-shortages/${id}/acknowledge`,
+      { note },
+    );
+    return response.data;
+  }
+
+  async resolveShortage(
+    id: string,
+    deductStock: boolean,
+    note?: string,
+  ): Promise<InventoryShortage> {
+    const response = await this.client.post(
+      `/inventory-shortages/${id}/resolve`,
+      { deductStock, note },
+    );
+    return response.data;
+  }
+
+  async dismissShortage(id: string, note?: string): Promise<InventoryShortage> {
+    const response = await this.client.post(
+      `/inventory-shortages/${id}/dismiss`,
+      { note },
+    );
+    return response.data;
+  }
+
+  async addShortageNote(id: string, note: string): Promise<InventoryShortage> {
+    const response = await this.client.post(
+      `/inventory-shortages/${id}/notes`,
+      { note },
+    );
     return response.data;
   }
 
