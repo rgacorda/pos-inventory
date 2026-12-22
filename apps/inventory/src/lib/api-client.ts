@@ -1,3 +1,4 @@
+import type { MarginThresholds, PriceFormat } from "@pos/shared-utils";
 import axios, { AxiosInstance } from "axios";
 import type { AuthResponseDto, LoginDto } from "@pos/shared-types";
 
@@ -52,6 +53,52 @@ export interface ShortagePage {
   shortageUnits: number;
   openUnits: number;
   cashiers: Array<{ id: string; name: string | null }>;
+}
+
+export interface PricingProduct {
+  id: string;
+  name: string;
+  sku: string;
+  barcode: string | null;
+  category: string | null;
+  status: string;
+  cost: string | null;
+  price: string;
+  packQuantity: number | null;
+  packPrice: string | null;
+  halfPackQuantity: number | null;
+  halfPackPrice: string | null;
+  supplier: { id: string; name: string } | null;
+}
+
+export type PriceChangeMethod =
+  | "MANUAL"
+  | "PRODUCT_FORM"
+  | "DELIVERY"
+  | "RESTORE";
+
+export interface PriceChange {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string | null;
+  category: string | null;
+  format: PriceFormat;
+  previousQuantity: number;
+  newQuantity: number;
+  previousPrice: number | null;
+  newPrice: number | null;
+  previousMargin: number | null;
+  newMargin: number | null;
+  method: PriceChangeMethod;
+  note: string | null;
+  batchId: string;
+  deliveryId: string | null;
+  changedByName: string;
+  createdAt: string;
+  currentPrice: number | null;
+  currentCost: number | null;
+  restorable: boolean;
 }
 
 class APIClient {
@@ -415,6 +462,66 @@ class APIClient {
     const response = await this.client.get("/inventory-shortages", {
       params: filters,
     });
+    return response.data;
+  }
+
+  async getPricingProducts(): Promise<PricingProduct[]> {
+    const response = await this.client.get("/pricing/products");
+    return response.data;
+  }
+
+  async changePrices(
+    productId: string,
+    data: {
+      expectedCost: number;
+      changes: Array<{
+        format: PriceFormat;
+        expectedPrice: number;
+        newPrice: number;
+      }>;
+      note?: string;
+    },
+  ): Promise<Partial<PricingProduct>> {
+    const response = await this.client.post(
+      `/pricing/products/${productId}/prices`,
+      data,
+    );
+    return response.data;
+  }
+
+  async getMarginThresholds(): Promise<MarginThresholds> {
+    const response = await this.client.get("/pricing/thresholds");
+    return response.data;
+  }
+
+  async saveMarginThresholds(data: MarginThresholds): Promise<MarginThresholds> {
+    const response = await this.client.put("/pricing/thresholds", data);
+    return response.data;
+  }
+
+  async getPriceHistory(filters: {
+    page: number;
+    limit: number;
+    method?: PriceChangeMethod;
+    format?: PriceFormat;
+    search?: string;
+    startDate?: string;
+    endDate?: string;
+  }): Promise<{ data: PriceChange[]; total: number }> {
+    const response = await this.client.get("/pricing/history", {
+      params: filters,
+    });
+    return response.data;
+  }
+
+  async restorePrice(
+    changeId: string,
+    data: { expectedPrice: number; note?: string },
+  ) {
+    const response = await this.client.post(
+      `/pricing/history/${changeId}/restore`,
+      data,
+    );
     return response.data;
   }
 

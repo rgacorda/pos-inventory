@@ -20,6 +20,7 @@ import { UploadModule } from './modules/upload/upload.module';
 import { SuppliersModule } from './modules/suppliers/suppliers.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { InventoryVariancesModule } from './modules/inventory-variances/inventory-variances.module';
+import { PricingModule } from './modules/pricing/pricing.module';
 import { InventoryShortagesModule } from './modules/inventory-shortages/inventory-shortages.module';
 import databaseConfig from './config/database.config';
 import jwtConfig from './config/jwt.config';
@@ -58,6 +59,7 @@ import jwtConfig from './config/jwt.config';
     CustomersModule,
     InventoryVariancesModule,
     InventoryShortagesModule,
+    PricingModule,
   ],
   controllers: [AppController],
   providers: [AppService],

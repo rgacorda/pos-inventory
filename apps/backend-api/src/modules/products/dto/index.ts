@@ -8,8 +8,9 @@ import {
   Min,
   IsUUID,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ProductStatus } from '@pos/shared-types';
 
 export class CreateProductDto {
@@ -143,7 +144,32 @@ export class CreateProductDto {
   supplierId?: string | null;
 }
 
+/** Prices the form was opened with. */
+export class ExpectedPricingDto {
+  @IsNumber()
+  @IsOptional()
+  cost?: number | null;
+
+  @IsNumber()
+  @IsOptional()
+  price?: number | null;
+
+  @IsNumber()
+  @IsOptional()
+  packPrice?: number | null;
+
+  @IsNumber()
+  @IsOptional()
+  halfPackPrice?: number | null;
+}
+
 export class UpdateProductDto {
+  /** When sent, the save is refused if one of these changed since. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ExpectedPricingDto)
+  expected?: ExpectedPricingDto;
+
   @IsString()
   @IsOptional()
   sku?: string;

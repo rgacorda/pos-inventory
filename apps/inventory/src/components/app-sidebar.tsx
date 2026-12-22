@@ -21,6 +21,7 @@ import {
   IconStar,
   IconClipboardList,
   IconListCheck,
+  IconTags,
 } from "@tabler/icons-react";
 
 import { NavMain } from "@/components/nav-main";
@@ -61,6 +62,12 @@ const data = {
           title: "Products",
           url: "/products",
           icon: IconPackage,
+        },
+        {
+          title: "Price & Margin",
+          url: "/pricing",
+          icon: IconTags,
+          excludedRoles: ["CASHIER"],
         },
         {
           title: "Variance Inventory",

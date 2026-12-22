@@ -1,0 +1,588 @@
+"use client";
+
+import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  grossMargin,
+  marginLevel,
+  PRICE_FORMAT_LABELS,
+  PRICE_FORMATS,
+  productPricing,
+  roundMoney,
+  type FormatPricing,
+  type MarginLevel,
+  type MarginThresholds,
+  type PriceFormat,
+} from "@pos/shared-utils";
+import { MARGIN_LEVELS, MarginBadge } from "@/components/pricing/margin-badge";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+import { apiClient, type PricingProduct } from "@/lib/api-client";
+import {
+  ERROR_MESSAGES,
+  showErrorFromException,
+  showSuccessToast,
+} from "@/lib/toast-utils";
+
+const PAGE_SIZE = 20;
+const ALL = "ALL";
+const NONE = "NONE";
+const LEVEL_ORDER = Object.keys(MARGIN_LEVELS) as MarginLevel[];
+const LOW_LEVELS: MarginLevel[] = ["NEGATIVE", "CRITICAL", "LOW"];
+
+type Sort = "name" | "lowest" | "highest";
+/** Prices being typed, by product and format. */
+export type PriceDrafts = Record<string, Partial<Record<PriceFormat, string>>>;
+
+interface Edit {
+  pricing: FormatPricing;
+  newPrice: number;
+  newMargin: number | null;
+  error: string | null;
+}
+
+const peso = (value: number) =>
+  `₱${value.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const signedPeso = (value: number) =>
+  `${value > 0 ? "+" : value < 0 ? "−" : ""}${peso(Math.abs(value))}`;
+
+/** Categories are typed by hand, so "Hardware" and "hardware " are one. */
+const categoryKey = (category: string | null) =>
+  (category ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+
+/** What a typed price would do, or null when it is blank or unchanged. */
+function readEdit(pricing: FormatPricing, draft: string | undefined): Edit | null {
+  const text = draft?.trim();
+  if (!text) return null;
+  const typed = Number(text);
+  const newPrice = roundMoney(typed);
+  if (newPrice === pricing.price && typed === newPrice) return null;
+  const error =
+    !Number.isFinite(typed) || newPrice <= 0
+      ? "Enter a price above 0"
+      : typed !== newPrice
+        ? "Use at most two decimals"
+        : pricing.cost != null && newPrice < pricing.cost
+          ? `Below the cost of ${peso(pricing.cost)}`
+          : null;
+  return { pricing, newPrice, newMargin: grossMargin(newPrice, pricing.cost), error };
+}
+
+export function PriceTable({
+  products,
+  loading,
+  thresholds,
+  lowOnly,
+  drafts,
+  setDrafts,
+  onSaved,
+  onReload,
+}: {
+  products: PricingProduct[];
+  loading: boolean;
+  thresholds: MarginThresholds;
+  /** Only products with a negative, critical, or low margin. */
+  lowOnly: boolean;
+  /** Kept by the page, so changing tabs does not lose them. */
+  drafts: PriceDrafts;
+  setDrafts: Dispatch<SetStateAction<PriceDrafts>>;
+  onSaved: (id: string, prices: Partial<PricingProduct>) => void;
+  onReload: () => Promise<void>;
+}) {
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState(ALL);
+  const [supplier, setSupplier] = useState(ALL);
+  const [format, setFormat] = useState<PriceFormat | typeof ALL>(ALL);
+  const [level, setLevel] = useState<MarginLevel | typeof ALL>(ALL);
+  const [sort, setSort] = useState<Sort>(lowOnly ? "lowest" : "name");
+  const [page, setPage] = useState(1);
+  const [confirming, setConfirming] = useState<PricingProduct | null>(null);
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const categories = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const product of products) {
+      const key = categoryKey(product.category);
+      if (key && !labels.has(key)) labels.set(key, product.category!.trim());
+    }
+    return [...labels].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [products]);
+
+  const suppliers = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const { supplier: entry } of products) {
+      if (entry) names.set(entry.id, entry.name);
+    }
+    return [...names].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [products]);
+
+  /** Everything but the level, so the level counts follow the other filters. */
+  const matching = useMemo(() => {
+    const terms = search.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    return products.flatMap((product) => {
+      if (
+        category !== ALL &&
+        categoryKey(product.category) !== (category === NONE ? "" : category)
+      ) {
+        return [];
+      }
+      if (
+        supplier !== ALL &&
+        (product.supplier?.id ?? NONE) !== supplier
+      ) {
+        return [];
+      }
+      const text =
+        `${product.name} ${product.sku} ${product.barcode ?? ""} ${product.category ?? ""}`.toLowerCase();
+      if (!terms.every((term) => text.includes(term))) return [];
+
+      const pricing = productPricing(product);
+      const shown = pricing.filter((entry) => format === ALL || entry.format === format);
+      if (format !== ALL && shown.length === 0) return [];
+      const levels = new Set(
+        shown.map((entry) => marginLevel(entry.margin, thresholds)),
+      );
+      if (lowOnly && !LOW_LEVELS.some((entry) => levels.has(entry))) return [];
+      const margins = shown.flatMap((entry) =>
+        entry.margin == null ? [] : [entry.margin],
+      );
+      return [{ product, pricing, levels, margins }];
+    });
+  }, [products, search, category, supplier, format, thresholds, lowOnly]);
+
+  const counts = useMemo(() => {
+    const result = new Map<MarginLevel, number>();
+    for (const { levels } of matching) {
+      for (const entry of levels) result.set(entry, (result.get(entry) ?? 0) + 1);
+    }
+    return result;
+  }, [matching]);
+
+  const rows = useMemo(() => {
+    const filtered =
+      level === ALL ? matching : matching.filter(({ levels }) => levels.has(level));
+    if (sort === "name") return filtered;
+    // Products without a margin always go last.
+    return [...filtered].sort((a, b) => {
+      if (!a.margins.length || !b.margins.length) {
+        return b.margins.length - a.margins.length;
+      }
+      return sort === "lowest"
+        ? Math.min(...a.margins) - Math.min(...b.margins)
+        : Math.max(...b.margins) - Math.max(...a.margins);
+    });
+  }, [matching, level, sort]);
+
+  const lastPage = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const currentPage = Math.min(page, lastPage);
+  const visible = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+
+  const editsOf = (product: PricingProduct) =>
+    productPricing(product).flatMap((entry) => {
+      const edit = readEdit(entry, drafts[product.id]?.[entry.format]);
+      return edit ? [edit] : [];
+    });
+  const unsaved = products.filter((product) => editsOf(product).length > 0);
+
+  const filter = <T,>(set: (value: T) => void) => (value: T) => {
+    set(value);
+    setPage(1);
+  };
+
+  const discard = (id: string) =>
+    setDrafts((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+
+  const edits = confirming ? editsOf(confirming) : [];
+
+  async function save() {
+    if (!confirming) return;
+    setSaving(true);
+    try {
+      const saved = await apiClient.changePrices(confirming.id, {
+        expectedCost: Number(confirming.cost) || 0,
+        changes: edits.map(({ pricing, newPrice }) => ({
+          format: pricing.format,
+          expectedPrice: pricing.price,
+          newPrice,
+        })),
+        note: note.trim() || undefined,
+      });
+      onSaved(confirming.id, saved);
+      discard(confirming.id);
+      showSuccessToast(`New prices saved for ${confirming.name}`);
+      setConfirming(null);
+    } catch (error) {
+      showErrorFromException(error, ERROR_MESSAGES.UPDATE_FAILED("price"));
+      // Show the numbers it was refused for. What was typed is kept.
+      setConfirming(null);
+      await onReload();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function priceCells(product: PricingProduct, pricing: FormatPricing[], key: PriceFormat) {
+    const entry = pricing.find((candidate) => candidate.format === key);
+    if (!entry) {
+      return (
+        <TableCell key={key} className="text-center text-muted-foreground">
+          —
+        </TableCell>
+      );
+    }
+    const draft = drafts[product.id]?.[key];
+    const edit = readEdit(entry, draft);
+    return (
+      <TableCell key={key} className="align-top">
+        <div className="flex items-center gap-2">
+          <Input
+            type="number"
+            inputMode="decimal"
+            step="0.01"
+            min="0.01"
+            className="h-8 w-28 text-right tabular-nums"
+            aria-label={`${PRICE_FORMAT_LABELS[key]} price of ${product.name}`}
+            aria-invalid={!!edit?.error}
+            value={draft ?? entry.price.toFixed(2)}
+            onChange={(event) =>
+              setDrafts((current) => ({
+                ...current,
+                [product.id]: { ...current[product.id], [key]: event.target.value },
+              }))
+            }
+            onBlur={() => {
+              if (draft === undefined || readEdit(entry, draft)) return;
+              setDrafts((current) => {
+                const mine = { ...current[product.id] };
+                delete mine[key];
+                return { ...current, [product.id]: mine };
+              });
+            }}
+          />
+          <MarginBadge
+            margin={edit && edit.newPrice > 0 ? edit.newMargin : entry.margin}
+            thresholds={thresholds}
+          />
+        </div>
+        <div className="mt-1 text-xs text-muted-foreground">
+          {edit?.error ? (
+            <span className="text-red-600">{edit.error}</span>
+          ) : edit ? (
+            `Was ${peso(entry.price)} (${signedPeso(roundMoney(edit.newPrice - entry.price))})`
+          ) : key === "UNIT" ? null : (
+            `${entry.quantity} pcs${entry.cost == null ? "" : `, cost ${peso(entry.cost)}`}`
+          )}
+        </div>
+      </TableCell>
+    );
+  }
+
+  return (
+    <div className="space-y-4" aria-busy={loading}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <Input
+          value={search}
+          onChange={(event) => filter(setSearch)(event.target.value)}
+          placeholder="Product, SKU, barcode, or category"
+          aria-label="Search products"
+          className="w-full sm:w-72"
+        />
+        <Select value={category} onValueChange={filter(setCategory)}>
+          <SelectTrigger className="w-full sm:w-44" aria-label="Category">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All categories</SelectItem>
+            {categories.map(([key, label]) => (
+              <SelectItem key={key} value={key}>
+                {label}
+              </SelectItem>
+            ))}
+            <SelectItem value={NONE}>Uncategorized</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={supplier} onValueChange={filter(setSupplier)}>
+          <SelectTrigger className="w-full sm:w-44" aria-label="Supplier">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All suppliers</SelectItem>
+            {suppliers.map(([id, name]) => (
+              <SelectItem key={id} value={id}>
+                {name}
+              </SelectItem>
+            ))}
+            <SelectItem value={NONE}>No supplier</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select
+          value={format}
+          onValueChange={(value) => filter(setFormat)(value as PriceFormat | typeof ALL)}
+        >
+          <SelectTrigger className="w-full sm:w-40" aria-label="Selling format">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All formats</SelectItem>
+            {PRICE_FORMATS.map((key) => (
+              <SelectItem key={key} value={key}>
+                {PRICE_FORMAT_LABELS[key]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={sort} onValueChange={(value) => filter(setSort)(value as Sort)}>
+          <SelectTrigger className="w-full sm:w-44" aria-label="Sort">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="name">Product name</SelectItem>
+            <SelectItem value="lowest">Lowest margin</SelectItem>
+            <SelectItem value="highest">Highest margin</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Margin level">
+        <Button
+          size="sm"
+          variant={level === ALL ? "default" : "outline"}
+          aria-pressed={level === ALL}
+          onClick={() => filter(setLevel)(ALL)}
+        >
+          All {matching.length}
+        </Button>
+        {LEVEL_ORDER.filter((key) => !lowOnly || LOW_LEVELS.includes(key)).map((key) => (
+          <Button
+            key={key}
+            size="sm"
+            variant={level === key ? "default" : "outline"}
+            aria-pressed={level === key}
+            onClick={() => filter(setLevel)(key)}
+          >
+            {MARGIN_LEVELS[key].label} {counts.get(key) ?? 0}
+          </Button>
+        ))}
+      </div>
+
+      {unsaved.length > 0 ? (
+        <p className="text-sm font-medium" role="status">
+          {unsaved.length === 1
+            ? `Unsaved prices on ${unsaved[0].name}.`
+            : `Unsaved prices on ${unsaved.length} products.`}{" "}
+          <Button
+            variant="link"
+            className="h-auto p-0"
+            onClick={() => setDrafts({})}
+          >
+            Discard all
+          </Button>
+        </p>
+      ) : null}
+
+      <Card>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Product</TableHead>
+                <TableHead className="text-right">Unit cost</TableHead>
+                {PRICE_FORMATS.map((key) => (
+                  <TableHead key={key}>
+                    {PRICE_FORMAT_LABELS[key]} price and margin
+                  </TableHead>
+                ))}
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {visible.map(({ product, pricing }) => {
+                const rowEdits = editsOf(product);
+                const cost = Number(product.cost) || 0;
+                return (
+                  <TableRow key={product.id}>
+                    <TableCell className="align-top">
+                      <div className="max-w-64 whitespace-normal font-medium">
+                        {product.name}{" "}
+                        {product.status !== "ACTIVE" ? (
+                          <Badge variant="outline">Inactive</Badge>
+                        ) : null}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {[product.sku, product.category?.trim()]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    </TableCell>
+                    <TableCell className="pt-3.5 text-right align-top tabular-nums">
+                      {cost > 0 ? peso(cost) : "—"}
+                    </TableCell>
+                    {PRICE_FORMATS.map((key) => priceCells(product, pricing, key))}
+                    <TableCell className="text-right align-top">
+                      {rowEdits.length > 0 ? (
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => discard(product.id)}
+                          >
+                            Undo
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={rowEdits.some((edit) => edit.error)}
+                            onClick={() => {
+                              setNote("");
+                              setConfirming(product);
+                            }}
+                          >
+                            Save
+                          </Button>
+                        </div>
+                      ) : null}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {visible.length === 0 ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={6}
+                    className="py-8 text-center text-muted-foreground"
+                  >
+                    {loading ? "Loading prices…" : "No products match."}
+                  </TableCell>
+                </TableRow>
+              ) : null}
+            </TableBody>
+          </Table>
+          {lastPage > 1 ? (
+            <div className="flex items-center justify-between pt-3">
+              <p className="text-sm text-muted-foreground">
+                Page {currentPage} of {lastPage}
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage(currentPage - 1)}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={currentPage >= lastPage}
+                  onClick={() => setPage(currentPage + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      <Dialog
+        open={!!confirming}
+        onOpenChange={(open) => !open && !saving && setConfirming(null)}
+      >
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Change prices of {confirming?.name}?</DialogTitle>
+            <DialogDescription>
+              Registers use the new prices after their next sync. The cost stays
+              the same.
+            </DialogDescription>
+          </DialogHeader>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Format</TableHead>
+                <TableHead className="text-right">Current</TableHead>
+                <TableHead className="text-right">New</TableHead>
+                <TableHead className="text-right">Difference</TableHead>
+                <TableHead>Margin</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {edits.map(({ pricing, newPrice, newMargin }) => (
+                <TableRow key={pricing.format} className="tabular-nums">
+                  <TableCell>{PRICE_FORMAT_LABELS[pricing.format]}</TableCell>
+                  <TableCell className="text-right">{peso(pricing.price)}</TableCell>
+                  <TableCell className="text-right font-semibold">
+                    {peso(newPrice)}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {signedPeso(roundMoney(newPrice - pricing.price))}
+                  </TableCell>
+                  <TableCell>
+                    <span className="flex items-center gap-1">
+                      <MarginBadge margin={pricing.margin} thresholds={thresholds} />
+                      <span aria-label="to">→</span>
+                      <MarginBadge margin={newMargin} thresholds={thresholds} />
+                    </span>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <div className="space-y-2">
+            <Label htmlFor="price-note">Reason (optional)</Label>
+            <Textarea
+              id="price-note"
+              value={note}
+              maxLength={1000}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="Why are the prices changing?"
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={saving}
+              onClick={() => setConfirming(null)}
+            >
+              Cancel
+            </Button>
+            <Button disabled={saving || edits.length === 0} onClick={save}>
+              {saving ? "Saving…" : "Change prices"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

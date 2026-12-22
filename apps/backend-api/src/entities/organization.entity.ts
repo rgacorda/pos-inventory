@@ -76,6 +76,8 @@ export class OrganizationEntity {
      */
     varianceCountStart?: string | null;
     varianceCountEnd?: string | null;
+    /** Gross margin percentages that decide the colours on Price & Margin. */
+    marginThresholds?: { critical: number; low: number; good: number };
   };
 
   @Column({ default: true })

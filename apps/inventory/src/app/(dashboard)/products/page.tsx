@@ -48,6 +48,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { apiClient } from "@/lib/api-client";
+import { loadedPricing } from "@/lib/loaded-pricing";
 import { visibleEditHistory } from "@/lib/edit-history";
 import { Plus, Edit, Trash2, Search, Package, AlertTriangle, Check, ChevronsUpDown, ArrowUpDown, ArrowUp, ArrowDown, SlidersHorizontal } from "lucide-react";
 import {
@@ -437,7 +438,10 @@ export default function ProductsPage() {
     setIsSaving(true);
 
     try {
-      await apiClient.updateProduct(selectedProduct.id, buildProductPayload(true));
+      await apiClient.updateProduct(selectedProduct.id, {
+        ...buildProductPayload(true),
+        expected: loadedPricing(selectedProduct),
+      });
       showSuccessToast(SUCCESS_MESSAGES.UPDATED("Product"));
       setShowEditDialog(false);
       setSelectedProduct(null);

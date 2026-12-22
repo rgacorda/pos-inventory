@@ -8,6 +8,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 const routeTitles: { [key: string]: string } = {
   "/": "Dashboard",
   "/products": "Products",
+  "/pricing": "Price & Margin Management",
   "/variance": "Variance Inventory",
   "/users": "Users",
   "/orders": "Orders",

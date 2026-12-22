@@ -24,10 +24,38 @@ import {
   toStockUnits,
 } from '../../common/stock-quantity';
 import { saveOnce } from '../../common/client-request';
+import { pricingOf, recordPriceChanges } from '../../common/price-history';
+import type { StockActor } from '../../common/sale-stock';
 import {
   isNewestCostUpdate,
   type DeliveryCostStamp,
 } from '../../common/delivery-cost';
+
+/** The parts of a delivery line that set a product's cost and prices. */
+function linePricingKey(item: object) {
+  const line = item as Record<string, unknown>;
+  const amount = (value: unknown) =>
+    value == null || value === '' ? null : Number(value);
+  return JSON.stringify([
+    line.productId,
+    Boolean(line.isFree),
+    Boolean(line.updateProductCost),
+    ...[
+      'unitCost',
+      'priceOverride',
+      'packPriceOverride',
+      'packQuantityOverride',
+      'halfPackPriceOverride',
+      'halfPackQuantityOverride',
+      'markupPercentage',
+      'markupFixed',
+      'packMarkupPercentage',
+      'packMarkupFixed',
+      'halfPackMarkupPercentage',
+      'halfPackMarkupFixed',
+    ].map((key) => amount(line[key])),
+  ]);
+}
 
 @Injectable()
 export class InventoryDeliveriesService {
@@ -193,6 +221,7 @@ export class InventoryDeliveriesService {
               organizationId,
               savedDelivery.supplierId,
               savedDelivery,
+              user,
             );
           }
 
@@ -307,6 +336,7 @@ export class InventoryDeliveriesService {
           updatedDelivery.organizationId,
           updatedDelivery.supplierId,
           updatedDelivery,
+          user,
         );
       } else if (!wasReceived && isReceived) {
         await this.applyStockChange(
@@ -316,6 +346,7 @@ export class InventoryDeliveriesService {
           updatedDelivery.organizationId,
           updatedDelivery.supplierId,
           updatedDelivery,
+          user,
         );
       } else if (wasReceived && !isReceived) {
         await this.applyStockChange(
@@ -470,6 +501,7 @@ export class InventoryDeliveriesService {
     organizationId: string,
     supplierId?: string | null,
     saving?: DeliveryCostStamp | null,
+    actor?: StockActor | null,
   ) {
     const oldTotals = sumStockByProduct(oldItems);
     const newTotals = sumStockByProduct(newItems);
@@ -481,13 +513,23 @@ export class InventoryDeliveriesService {
 
     const pricingIds = new Set<string>();
     const costIds: string[] = [];
-    for (const item of newItems || []) {
+    // Lines whose cost and prices were saved before are left out. Writing
+    // them again would undo prices set since, for a change of quantity or
+    // notes on a delivery that was already received.
+    const savedPricing = new Set(oldItems.map(linePricingKey));
+    const pricedItems = (newItems || []).filter(
+      (item) => !savedPricing.has(linePricingKey(item)),
+    );
+    for (const item of pricedItems) {
       if (!item?.productId) continue;
-      if (supplierId) pricingIds.add(item.productId);
       if (item.updateProductCost && !item.isFree && item.unitCost != null) {
         pricingIds.add(item.productId);
         costIds.push(item.productId);
       }
+    }
+    for (const item of newItems || []) {
+      if (!item?.productId) continue;
+      if (supplierId) pricingIds.add(item.productId);
     }
     const superseded = saving
       ? await this.productIdsSupersededByNewerCost(
@@ -510,8 +552,10 @@ export class InventoryDeliveriesService {
           organizationId,
           productId,
           supplierId,
-          newItems,
+          pricedItems,
           superseded.has(productId),
+          saving?.id ?? null,
+          actor,
         );
       }
     }
@@ -610,12 +654,15 @@ export class InventoryDeliveriesService {
       halfPackMarkupFixed?: number | null;
     }>,
     skipCost = false,
+    deliveryId: string | null = null,
+    actor?: StockActor | null,
   ) {
     const product = await manager.findOne(ProductEntity, {
       where: { id: productId, organizationId },
     });
     if (!product) return;
 
+    const before = pricingOf(product);
     const patch: Partial<ProductEntity> = {};
     if (supplierId) patch.supplierId = supplierId;
 
@@ -647,6 +694,14 @@ export class InventoryDeliveriesService {
 
     if (Object.keys(patch).length === 0) return;
     await manager.update(ProductEntity, { id: productId, organizationId }, patch);
+    if (costTouched) {
+      await recordPriceChanges(manager, before, product, {
+        method: 'DELIVERY',
+        actor,
+        batchId: deliveryId ?? undefined,
+        deliveryId,
+      });
+    }
   }
 
   /**

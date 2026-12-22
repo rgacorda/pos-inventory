@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { apiClient } from "@/lib/api-client";
+import { loadedPricing } from "@/lib/loaded-pricing";
 import { TierMarkupSection } from "@/components/pricing/tier-markup-section";
 import { Button } from "@/components/ui/button";
 import {
@@ -102,6 +103,7 @@ export function ProductEditDialog({
     setSaving(true);
     try {
       const saved = await apiClient.updateProduct(String(product.id), {
+        expected: loadedPricing(product),
         sku: form.sku,
         name: form.name,
         price: parseFloat(form.price),

@@ -6,14 +6,16 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, QueryFailedError } from 'typeorm';
+import { EntityManager, Repository, QueryFailedError } from 'typeorm';
 import { ProductEntity } from '../../entities/product.entity';
 import { InventoryVarianceCount } from '../../entities/inventory-variance-count.entity';
 import { Supplier } from '../../entities/supplier.entity';
-import { CreateProductDto, UpdateProductDto } from './dto';
+import { CreateProductDto, ExpectedPricingDto, UpdateProductDto } from './dto';
 import { UserRole } from '@pos/shared-types';
 import { applyMarkup, belowCostPricingMessage, roundMoney } from '@pos/shared-utils';
 import { requireOrganizationId } from '../../common/organization-scope';
+import { recordPriceChanges } from '../../common/price-history';
+import { lockProduct } from '../../common/sale-stock';
 
 @Injectable()
 export class ProductsService {
@@ -154,50 +156,59 @@ export class ProductsService {
       }
     }
 
-    if (product.deletedAt) {
-      throw new BadRequestException(
-        'Archived products cannot be edited. Restore the product first.',
-      );
-    }
-
-    if (updateProductDto.infiniteStock !== undefined) {
-      const nextUnlimited = Boolean(updateProductDto.infiniteStock);
-      if (nextUnlimited !== Boolean(product.infiniteStock)) {
-        this.assertAdmin(requestingUser);
-      }
-    }
-
     // Product edits update name, price, and the other fields. They never
     // write stockQuantity. A number sent with the form is the quantity from
     // when the dialog opened, and storing it would erase sales and deliveries.
     delete updateProductDto.stockQuantity;
-
-    const before = this.snapshotProduct(product);
-
-    // Drop the joined supplier relation before assign/save. TypeORM's save()
-    // prefers a loaded ManyToOne over the FK column, so changing supplierId
-    // while `supplier` is still populated would stamp the old supplier back
-    // and the request would still return 200 ("Product updated").
-    delete (product as any).supplier;
     delete (updateProductDto as any).editHistory;
+    const { expected, ...sent } = updateProductDto;
+    // Fields left out of the request arrive as undefined. Assigning those
+    // would clear the supplier and pack prices of a partial edit.
+    const fields = Object.fromEntries(
+      Object.entries(sent).filter(([, value]) => value !== undefined),
+    ) as typeof sent;
+    const supplierBefore = product.supplier?.name || null;
 
-    Object.assign(product, updateProductDto);
+    await this.changeLocked(product, async (locked, manager) => {
+      if (locked.deletedAt) {
+        throw new BadRequestException(
+          'Archived products cannot be edited. Restore the product first.',
+        );
+      }
+      if (
+        fields.infiniteStock !== undefined &&
+        Boolean(fields.infiniteStock) !== Boolean(locked.infiniteStock)
+      ) {
+        this.assertAdmin(requestingUser);
+      }
+      this.assertPricingUnchanged(locked, expected);
 
-    if (Object.prototype.hasOwnProperty.call(updateProductDto, 'supplierId')) {
-      product.supplierId = updateProductDto.supplierId || null;
-    }
+      const before = {
+        ...this.snapshotProduct(locked),
+        supplierName:
+          locked.supplierId === product.supplierId
+            ? supplierBefore
+            : await this.supplierName(locked.supplierId, locked.organizationId),
+      };
+      Object.assign(locked, fields);
+      if (Object.prototype.hasOwnProperty.call(fields, 'supplierId')) {
+        locked.supplierId = fields.supplierId || null;
+      }
 
-    this.computePackPrices(product);
-    this.assertNonNegativeProfit(product);
-    await this.recordProductEdits(product, before, requestingUser);
-    const enablingUnlimited = Boolean(product.infiniteStock) && !before.infiniteStock;
-    await this.saveProductKeepingStock(product);
-    if (enablingUnlimited) {
-      await this.productsRepository.manager.delete(InventoryVarianceCount, {
-        productId: product.id,
-        status: 'PENDING',
+      this.computePackPrices(locked);
+      this.assertNonNegativeProfit(locked);
+      await this.recordProductEdits(locked, before, requestingUser);
+      await recordPriceChanges(manager, before, locked, {
+        method: 'PRODUCT_FORM',
+        actor: requestingUser,
       });
-    }
+      if (locked.infiniteStock && !before.infiniteStock) {
+        await manager.delete(InventoryVarianceCount, {
+          productId: locked.id,
+          status: 'PENDING',
+        });
+      }
+    });
     // Reload with the supplier join so the response matches what was saved.
     return this.findOne(id, requestingUser);
   }
@@ -205,53 +216,48 @@ export class ProductsService {
   async dismissEdits(id: string, requestingUser: any) {
     this.assertAdmin(requestingUser);
     const product = await this.findOne(id, requestingUser);
-    const history = product.editHistory || [];
-    if (history.length === 0) {
-      return product;
-    }
-
-    const latest = history.reduce(
-      (max, entry) => (entry.editedAt > max ? entry.editedAt : max),
-      history[0].editedAt,
-    );
-    delete (product as any).supplier;
-    // A second past the latest edit, so timestamp rounding cannot leave
-    // that edit visible. A later save is still newer than this.
-    product.editHistoryDismissedAt = new Date(new Date(latest).getTime() + 1000);
-    await this.saveProductKeepingStock(product);
+    await this.changeLocked(product, (locked) => {
+      const history = locked.editHistory || [];
+      if (history.length === 0) return;
+      const latest = history.reduce(
+        (max, entry) => (entry.editedAt > max ? entry.editedAt : max),
+        history[0].editedAt,
+      );
+      // A second past the latest edit, so timestamp rounding cannot leave
+      // that edit visible. A later save is still newer than this.
+      locked.editHistoryDismissedAt = new Date(
+        new Date(latest).getTime() + 1000,
+      );
+    });
     return this.findOne(id, requestingUser);
   }
 
   async archive(id: string, requestingUser: any) {
     this.assertAdmin(requestingUser);
     const product = await this.findOne(id, requestingUser);
-
-    if (product.deletedAt) {
-      throw new BadRequestException('Product is already archived');
-    }
-
-    delete (product as any).supplier;
-    this.stampArchived(product, requestingUser);
-    await this.saveProductKeepingStock(product);
-    await this.productsRepository.manager.delete(InventoryVarianceCount, {
-      productId: product.id,
-      status: 'PENDING',
+    await this.changeLocked(product, async (locked, manager) => {
+      if (locked.deletedAt) {
+        throw new BadRequestException('Product is already archived');
+      }
+      this.stampArchived(locked, requestingUser);
+      await manager.delete(InventoryVarianceCount, {
+        productId: locked.id,
+        status: 'PENDING',
+      });
     });
   }
 
   async restore(id: string, requestingUser: any) {
     this.assertAdmin(requestingUser);
     const product = await this.findOne(id, requestingUser);
-
-    if (!product.deletedAt) {
-      throw new BadRequestException('Product is not archived');
-    }
-
-    delete (product as any).supplier;
-    product.deletedAt = null;
-    product.deletedByUserId = null;
-    product.deletedByName = null;
-    await this.saveProductKeepingStock(product);
+    await this.changeLocked(product, (locked) => {
+      if (!locked.deletedAt) {
+        throw new BadRequestException('Product is not archived');
+      }
+      locked.deletedAt = null;
+      locked.deletedByUserId = null;
+      locked.deletedByName = null;
+    });
     return this.findOne(id, requestingUser);
   }
 
@@ -315,34 +321,50 @@ export class ProductsService {
   }
 
   /**
-   * Writes the product without putting a stale stockQuantity back.
-   * The row is locked, then stock is either the admin's new absolute
-   * quantity or whatever is in the database at that moment (sales and
-   * deliveries included).
+   * Changes the product while it is locked, starting from what is in the
+   * database at that moment. Saving a copy read earlier would put back the
+   * stock, cost, and prices from before a sale or a delivery.
    */
-  private async saveProductKeepingStock(
+  private async changeLocked(
     product: ProductEntity,
-    absoluteStock?: number,
+    change: (
+      locked: ProductEntity,
+      manager: EntityManager,
+    ) => void | Promise<void>,
   ) {
     await this.productsRepository.manager.transaction(async (manager) => {
-      const locked = await manager.findOne(ProductEntity, {
-        where: { id: product.id },
-        lock: { mode: 'pessimistic_write' },
-      });
+      const locked = await lockProduct(
+        manager,
+        product.id,
+        product.organizationId,
+      );
       if (!locked) {
         throw new NotFoundException('Product not found');
       }
-      const live = Number(locked.stockQuantity);
-      product.stockQuantity =
-        absoluteStock !== undefined
-          ? absoluteStock
-          : Number.isFinite(live)
-            ? live
-            : 0;
-      delete (product as any).supplier;
-      delete (product as any).organization;
-      await manager.save(product);
+      await change(locked, manager);
+      await manager.save(locked);
     });
+  }
+
+  private assertPricingUnchanged(
+    product: ProductEntity,
+    expected?: ExpectedPricingDto,
+  ) {
+    if (!expected) return;
+    const fields = {
+      cost: 'cost',
+      price: 'unit price',
+      packPrice: 'pack price',
+      halfPackPrice: 'half-pack price',
+    } as const;
+    for (const key of Object.keys(fields) as Array<keyof typeof fields>) {
+      if (expected[key] === undefined) continue;
+      if ((Number(product[key]) || 0) !== (Number(expected[key]) || 0)) {
+        throw new ConflictException(
+          `The ${fields[key]} of ${product.name} is now ${this.displayMoney(product[key])}. It changed while this form was open. Close the form, refresh, and edit it again.`,
+        );
+      }
+    }
   }
 
   private snapshotProduct(product: ProductEntity) {

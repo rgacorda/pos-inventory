@@ -16,3 +16,6 @@ export * from "./stock";
 
 // Supplier purchase averages
 export * from "./supplier-purchase";
+
+// Gross margins
+export * from "./margin";
