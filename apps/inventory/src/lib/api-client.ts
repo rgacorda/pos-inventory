@@ -1,4 +1,10 @@
-import type { MarginThresholds, PriceFormat } from "@pos/shared-utils";
+import type {
+  BulkPricingRule,
+  MarginThresholds,
+  PriceAdjustment,
+  PriceFormat,
+  ProductSales,
+} from "@pos/shared-utils";
 import axios, { AxiosInstance } from "axios";
 import type { AuthResponseDto, LoginDto } from "@pos/shared-types";
 
@@ -68,6 +74,7 @@ export interface PricingProduct {
   packPrice: string | null;
   halfPackQuantity: number | null;
   halfPackPrice: string | null;
+  bulkPricing: BulkPricingRule;
   supplier: { id: string; name: string } | null;
 }
 
@@ -75,7 +82,8 @@ export type PriceChangeMethod =
   | "MANUAL"
   | "PRODUCT_FORM"
   | "DELIVERY"
-  | "RESTORE";
+  | "RESTORE"
+  | "BULK";
 
 export interface PriceChange {
   id: string;
@@ -94,6 +102,13 @@ export interface PriceChange {
   note: string | null;
   batchId: string;
   deliveryId: string | null;
+  /** The bulk change this was part of. */
+  adjustment: {
+    label: string;
+    category: string | null;
+    priceCount: number;
+    overridden: boolean;
+  } | null;
   changedByName: string;
   createdAt: string;
   currentPrice: number | null;
@@ -489,6 +504,37 @@ class APIClient {
     return response.data;
   }
 
+  async setBulkPricingRule(productId: string, rule: BulkPricingRule) {
+    await this.client.put(`/pricing/products/${productId}/bulk-rule`, { rule });
+  }
+
+  async applyPriceAdjustment(
+    data: PriceAdjustment & {
+      id: string;
+      category: string;
+      formats: PriceFormat[];
+      products: Array<{
+        productId: string;
+        overrideExclusion?: boolean;
+        prices: Array<{
+          format: PriceFormat;
+          expectedPrice: number;
+          expectedCost: number | null;
+          newPrice: number;
+        }>;
+      }>;
+      note?: string;
+    },
+  ): Promise<{ id: string; productCount: number; priceCount: number }> {
+    const response = await this.client.post("/pricing/adjustments", data);
+    return response.data;
+  }
+
+  async getProductSales(days: number): Promise<ProductSales[]> {
+    const response = await this.client.get("/pricing/sales", { params: { days } });
+    return response.data;
+  }
+
   async getMarginThresholds(): Promise<MarginThresholds> {
     const response = await this.client.get("/pricing/thresholds");
     return response.data;
@@ -502,6 +548,7 @@ class APIClient {
   async getPriceHistory(filters: {
     page: number;
     limit: number;
+    batchId?: string;
     method?: PriceChangeMethod;
     format?: PriceFormat;
     search?: string;

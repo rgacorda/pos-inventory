@@ -6,14 +6,13 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
+  adjustmentLabel,
+  BulkPricingRule,
   DEFAULT_MARGIN_THRESHOLDS,
   formatPricing,
   FormatPricing,
   grossMargin,
   MarginThresholds,
-  markupForPrice,
-  PRICE_FORMAT_FIELDS,
-  PRICE_FORMAT_LABELS,
   PriceFormat,
   pricingUnitCost,
 } from '@pos/shared-utils';
@@ -22,6 +21,7 @@ import { requireOrganizationId } from '../../common/organization-scope';
 import { pricingOf, recordPriceChanges } from '../../common/price-history';
 import { lockProduct, StockActor } from '../../common/sale-stock';
 import { OrganizationEntity } from '../../entities/organization.entity';
+import { PriceAdjustmentEntity } from '../../entities/price-adjustment.entity';
 import {
   PriceChange,
   PriceChangeMethod,
@@ -33,34 +33,15 @@ import {
   MarginThresholdsDto,
   RestorePriceDto,
 } from './dto/pricing.dto';
+import { formatLabel, peso, priceEdit } from './price-edit';
 
 type RequestUser = StockActor & { organizationId?: string | null };
 
-/** Names used by the product's own edit log, shown in Review. */
-const EDIT_LABELS: Record<
-  PriceFormat,
-  { price: string; percent: string; fixed: string }
-> = {
-  UNIT: {
-    price: 'Selling price',
-    percent: 'Markup %',
-    fixed: 'Fixed markup',
-  },
-  PACK: {
-    price: 'Pack price',
-    percent: 'Pack markup %',
-    fixed: 'Pack fixed markup',
-  },
-  HALF_PACK: {
-    price: 'Half-pack price',
-    percent: 'Half-pack markup %',
-    fixed: 'Half-pack fixed markup',
-  },
+const RULE_LABELS: Record<BulkPricingRule, string> = {
+  INCLUDED: 'Included',
+  EXCLUDED: 'Excluded',
+  PROTECTED: 'Price protected',
 };
-
-const peso = (value: unknown) =>
-  Number(value) ? `₱${Number(value).toFixed(2)}` : '—';
-const percent = (value: unknown) => (Number(value) ? `${Number(value)}%` : '—');
 
 @Injectable()
 export class PricingService {
@@ -91,6 +72,7 @@ export class PricingService {
         'product.packPrice',
         'product.halfPackQuantity',
         'product.halfPackPrice',
+        'product.bulkPricing',
         'supplier.id',
         'supplier.name',
       ])
@@ -150,7 +132,7 @@ export class PricingService {
       );
       if (current.quantity !== change.previousQuantity) {
         throw new BadRequestException(
-          `That price was for ${change.previousQuantity} pieces. The ${this.label(change.format)} now has ${current.quantity}, so it cannot be restored.`,
+          `That price was for ${change.previousQuantity} pieces. The ${formatLabel(change.format)} now has ${current.quantity}, so it cannot be restored.`,
         );
       }
       return this.applyPrices(
@@ -179,60 +161,67 @@ export class PricingService {
     },
   ) {
     const before = pricingOf(product);
-    const patch: Record<string, unknown> = {};
-    const edits: Array<{ label: string; from: string; to: string }> = [];
-    for (const [format, price] of prices) {
-      const current = formatPricing(product, format)!;
-      if (current.price === price) continue;
-      if (current.cost != null && price < current.cost) {
-        throw new BadRequestException(
-          `The ${this.label(format)} price of ${product.name} cannot be below its cost of ${peso(current.cost)}.`,
-        );
-      }
-      const fields = PRICE_FORMAT_FIELDS[format];
-      const labels = EDIT_LABELS[format];
-      const markup = markupForPrice(price, current.cost, {
-        markupPercentage: product[fields.markupPercentage],
-        markupFixed: product[fields.markupFixed],
-      });
-      const track = (label: string, from: string, to: string) => {
-        if (from !== to) edits.push({ label, from, to });
-      };
-      track(labels.price, peso(current.price), peso(price));
-      track(
-        labels.percent,
-        percent(product[fields.markupPercentage]),
-        percent(markup.markupPercentage),
-      );
-      track(
-        labels.fixed,
-        peso(product[fields.markupFixed]),
-        peso(markup.markupFixed),
-      );
-      patch[fields.price] = price;
-      patch[fields.markupPercentage] = markup.markupPercentage;
-      patch[fields.markupFixed] = markup.markupFixed;
-    }
+    const { patch, edits } = priceEdit(product, prices);
     if (Object.keys(patch).length === 0) {
       throw new BadRequestException('That is already the current price');
     }
 
-    patch.editHistory = [
-      ...(product.editHistory || []),
-      {
-        editedAt: new Date().toISOString(),
-        editedByUserId: user.id || user.userId || null,
-        editedByName: user.name || user.email || 'Unknown user',
-        changes: edits,
-      },
-    ];
-    await manager.update(ProductEntity, { id: product.id }, patch);
-    Object.assign(product, patch);
+    const update = {
+      ...patch,
+      editHistory: this.withEdit(product, edits, user),
+    };
+    await manager.update(ProductEntity, { id: product.id }, update);
+    Object.assign(product, update);
     await recordPriceChanges(manager, before, product, {
       ...details,
       actor: user,
     });
     return { id: product.id, ...pricingOf(product) };
+  }
+
+  private withEdit(
+    product: ProductEntity,
+    changes: Array<{ label: string; from: string; to: string }>,
+    user: RequestUser,
+  ) {
+    return [
+      ...(product.editHistory || []),
+      {
+        editedAt: new Date().toISOString(),
+        editedByUserId: user.id || user.userId || null,
+        editedByName: user.name || user.email || 'Unknown user',
+        changes,
+      },
+    ];
+  }
+
+  /** Includes, excludes, or protects a product from bulk adjustments. */
+  async setBulkRule(id: string, rule: BulkPricingRule, user: RequestUser) {
+    const organizationId = requireOrganizationId(user);
+    return this.productRows.manager.transaction(async (manager) => {
+      const product = await this.lockEditable(manager, id, organizationId);
+      if (product.bulkPricing !== rule) {
+        await manager.update(
+          ProductEntity,
+          { id },
+          {
+            bulkPricing: rule,
+            editHistory: this.withEdit(
+              product,
+              [
+                {
+                  label: 'Bulk price changes',
+                  from: RULE_LABELS[product.bulkPricing],
+                  to: RULE_LABELS[rule],
+                },
+              ],
+              user,
+            ),
+          },
+        );
+      }
+      return { id, bulkPricing: rule };
+    });
   }
 
   private async lockEditable(
@@ -258,19 +247,15 @@ export class PricingService {
     const current = formatPricing(product, format);
     if (!current) {
       throw new BadRequestException(
-        `${product.name} is not sold by the ${this.label(format)}`,
+        `${product.name} is not sold by the ${formatLabel(format)}`,
       );
     }
     if (current.price !== expected) {
       throw new ConflictException(
-        `The ${this.label(format)} price of ${product.name} was changed to ${peso(current.price)} by someone else. Check it and try again.`,
+        `The ${formatLabel(format)} price of ${product.name} was changed to ${peso(current.price)} by someone else. Check it and try again.`,
       );
     }
     return current;
-  }
-
-  private label(format: PriceFormat) {
-    return PRICE_FORMAT_LABELS[format].toLowerCase();
   }
 
   async thresholds(user: RequestUser): Promise<MarginThresholds> {
@@ -320,6 +305,9 @@ export class PricingService {
         productId: filters.productId,
       });
     }
+    if (filters.batchId) {
+      query.andWhere('change.batchId = :batchId', { batchId: filters.batchId });
+    }
     if (filters.method) {
       query.andWhere('change.method = :method', { method: filters.method });
     }
@@ -365,6 +353,16 @@ export class PricingService {
         })
       : [];
     const byId = new Map(products.map((product) => [product.id, product]));
+    const bulkIds = rows
+      .filter((row) => row.method === 'BULK')
+      .map((row) => row.batchId);
+    const adjustments = bulkIds.length
+      ? await this.priceChanges.manager.findBy(PriceAdjustmentEntity, {
+          organizationId,
+          id: In([...new Set(bulkIds)]),
+        })
+      : [];
+    const adjustmentById = new Map(adjustments.map((row) => [row.id, row]));
     return {
       data: rows.map((row) => {
         const product = byId.get(row.productId);
@@ -372,6 +370,7 @@ export class PricingService {
           product && !product.deletedAt
             ? formatPricing(product, row.format)
             : null;
+        const adjustment = adjustmentById.get(row.batchId);
         const money = (value: number | null) =>
           value == null ? null : Number(value);
         const previousPrice = money(row.previousPrice);
@@ -386,6 +385,19 @@ export class PricingService {
           newCost,
           previousMargin: grossMargin(previousPrice ?? 0, previousCost),
           newMargin: grossMargin(newPrice ?? 0, newCost),
+          adjustment: adjustment
+            ? {
+                label: adjustmentLabel({
+                  type: adjustment.type,
+                  value: Number(adjustment.value),
+                }),
+                category: adjustment.category,
+                priceCount: adjustment.priceCount,
+                overridden: adjustment.overriddenProducts.some(
+                  (entry) => entry.id === row.productId,
+                ),
+              }
+            : null,
           currentPrice: current?.price ?? null,
           currentCost: current?.cost ?? null,
           restorable:

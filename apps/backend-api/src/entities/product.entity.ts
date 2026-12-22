@@ -1,4 +1,5 @@
 import { ProductStatus } from '@pos/shared-types';
+import type { BulkPricingRule } from '@pos/shared-utils';
 import {
   Entity,
   PrimaryGeneratedColumn,
@@ -103,6 +104,10 @@ export class ProductEntity {
 
   @Column({ type: 'enum', enum: ProductStatus, default: ProductStatus.ACTIVE })
   status: ProductStatus;
+
+  /** Whether category-wide price changes may touch this product. */
+  @Column({ type: 'varchar', length: 10, default: 'INCLUDED' })
+  bulkPricing: BulkPricingRule;
 
   // Organization relationship for multi-tenancy
   @Column()

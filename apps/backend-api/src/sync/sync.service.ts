@@ -44,6 +44,7 @@ import { exchangeShouldRestoreStock } from '../common/sale-status';
 import { settleSaleLine } from '../common/sale-line';
 import {
   CatalogRow,
+  catalogChangesSince,
   catalogSyncMode,
   clampCatalogLimit,
   finiteInteger,
@@ -871,7 +872,7 @@ export class SyncService {
     user?: { role?: string; organizationId?: string | null },
   ): Promise<ProductCatalogPageDto> {
     const limit = clampCatalogLimit(input.limit);
-    const since = parseOptionalDate(input.since);
+    const since = catalogChangesSince(input.since);
     const asOf = parseOptionalDate(input.asOf) ?? (await this.databaseNow());
     const cursor = input.cursor?.trim() || undefined;
     const continuing = Boolean(cursor);
@@ -991,7 +992,7 @@ export class SyncService {
         COALESCE(SUM("stockQuantity") FILTER (
           WHERE "deletedAt" IS NULL AND "infiniteStock" = false
         ), 0) AS "stockSum",
-        COUNT(*) FILTER (WHERE "updatedAt" > $1)::int AS "changedCount"
+        COUNT(*) FILTER (WHERE "updatedAt" > $1::timestamptz)::int AS "changedCount"
       FROM "products"
       WHERE TRUE
       ${orgSql}
@@ -1045,10 +1046,16 @@ export class SyncService {
       query.andWhere('product.deletedAt IS NULL');
     }
     if (options.since) {
-      query.andWhere('product.updatedAt > :since', { since: options.since });
+      // updatedAt has no zone of its own. Without the cast the time is read in
+      // the API's zone, which need not be the database's.
+      query.andWhere('product.updatedAt > :since::timestamptz', {
+        since: options.since,
+      });
     }
     if (options.asOf) {
-      query.andWhere('product.updatedAt <= :asOf', { asOf: options.asOf });
+      query.andWhere('product.updatedAt <= :asOf::timestamptz', {
+        asOf: options.asOf,
+      });
     }
     if (options.cursor) {
       query.andWhere('product.id > :cursor', { cursor: options.cursor });

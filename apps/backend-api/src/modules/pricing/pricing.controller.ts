@@ -15,6 +15,12 @@ import { Roles } from '../../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { TenantGuard } from '../../auth/guards/tenant.guard';
+import { BulkPricingService } from './bulk-pricing.service';
+import {
+  ApplyAdjustmentDto,
+  BulkPricingRuleDto,
+  SalesPeriodDto,
+} from './dto/bulk-pricing.dto';
 import {
   ChangePricesDto,
   ListPriceChangesDto,
@@ -27,7 +33,10 @@ import { PricingService } from './pricing.service';
 @UseGuards(JwtAuthGuard, RolesGuard, TenantGuard)
 @Roles(UserRole.ADMIN, UserRole.MANAGER)
 export class PricingController {
-  constructor(private readonly service: PricingService) {}
+  constructor(
+    private readonly service: PricingService,
+    private readonly bulk: BulkPricingService,
+  ) {}
 
   @Get('products')
   products(@CurrentUser() user: any) {
@@ -41,6 +50,27 @@ export class PricingController {
     @CurrentUser() user: any,
   ) {
     return this.service.changePrices(id, dto, user);
+  }
+
+  @Put('products/:id/bulk-rule')
+  @Roles(UserRole.ADMIN)
+  setBulkRule(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: BulkPricingRuleDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.service.setBulkRule(id, dto.rule, user);
+  }
+
+  @Post('adjustments')
+  @Roles(UserRole.ADMIN)
+  applyAdjustment(@Body() dto: ApplyAdjustmentDto, @CurrentUser() user: any) {
+    return this.bulk.apply(dto, user);
+  }
+
+  @Get('sales')
+  sales(@Query() { days }: SalesPeriodDto, @CurrentUser() user: any) {
+    return this.bulk.sales(days, user);
   }
 
   @Get('thresholds')

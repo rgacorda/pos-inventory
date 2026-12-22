@@ -19,3 +19,4 @@ export * from "./supplier-purchase";
 
 // Gross margins
 export * from "./margin";
+export * from "./bulk-pricing";

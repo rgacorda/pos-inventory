@@ -13,6 +13,8 @@ export const PRICE_CHANGE_METHODS = [
   'PRODUCT_FORM',
   'DELIVERY',
   'RESTORE',
+  /** Its batchId is the price adjustment. */
+  'BULK',
 ] as const;
 export type PriceChangeMethod = (typeof PRICE_CHANGE_METHODS)[number];
 

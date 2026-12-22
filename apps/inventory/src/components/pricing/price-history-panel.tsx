@@ -62,6 +62,7 @@ const METHODS: Record<PriceChangeMethod, string> = {
   PRODUCT_FORM: "Product form",
   DELIVERY: "Delivery",
   RESTORE: "Restored",
+  BULK: "Bulk change",
 };
 
 const peso = (value: number | null) =>
@@ -85,6 +86,7 @@ export function PriceHistoryPanel({
   const [method, setMethod] = useState<string>(ALL);
   const [priceFormat, setPriceFormat] = useState<string>(ALL);
   const [range, setRange] = useState<DateRange | undefined>();
+  const [batch, setBatch] = useState<{ id: string; label: string } | null>(null);
   const [page, setPage] = useState(1);
   const [restoring, setRestoring] = useState<PriceChange | null>(null);
   const [note, setNote] = useState("");
@@ -98,6 +100,7 @@ export function PriceHistoryPanel({
       const next = await apiClient.getPriceHistory({
         page,
         limit: PAGE_SIZE,
+        batchId: batch?.id,
         method: method === ALL ? undefined : (method as PriceChangeMethod),
         format: priceFormat === ALL ? undefined : (priceFormat as PriceFormat),
         search: search.trim() || undefined,
@@ -115,7 +118,7 @@ export function PriceHistoryPanel({
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [page, method, priceFormat, search, range]);
+  }, [page, method, priceFormat, search, range, batch]);
 
   useEffect(() => {
     const timer = setTimeout(load, search.trim() ? 300 : 0);
@@ -151,8 +154,8 @@ export function PriceHistoryPanel({
   return (
     <div className="space-y-4" aria-busy={loading}>
       <p className="text-muted-foreground">
-        Every selling price that changed, from this page, the product form, or a
-        delivery. Entries are never edited or removed.
+        Every selling price that changed, from this page, the product form, a
+        delivery, or a bulk change. Entries are never edited or removed.
       </p>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
@@ -212,6 +215,19 @@ export function PriceHistoryPanel({
           </Button>
         ) : null}
       </div>
+
+      {batch ? (
+        <p className="text-sm font-medium">
+          Only prices changed by: {batch.label}.{" "}
+          <Button
+            variant="link"
+            className="h-auto p-0"
+            onClick={() => filter(setBatch)(null)}
+          >
+            Show all changes
+          </Button>
+        </p>
+      ) : null}
 
       <Card>
         <CardContent>
@@ -275,6 +291,28 @@ export function PriceHistoryPanel({
                   <TableCell>
                     <div>{row.changedByName}</div>
                     <Badge variant="outline">{METHODS[row.method]}</Badge>
+                    {row.adjustment ? (
+                      <div className="text-xs">
+                        <Button
+                          variant="link"
+                          className="h-auto p-0 text-xs"
+                          title="Show every price changed at once"
+                          onClick={() =>
+                            filter(setBatch)({
+                              id: row.batchId,
+                              label: `${row.adjustment!.label}, ${row.adjustment!.category ?? "Uncategorized"}`,
+                            })
+                          }
+                        >
+                          {row.adjustment.label} ({row.adjustment.priceCount})
+                        </Button>
+                        {row.adjustment.overridden ? (
+                          <div className="text-muted-foreground">
+                            Exclusion overridden
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {row.note ? (
                       <div className="max-w-64 whitespace-pre-wrap text-xs text-muted-foreground">
                         {row.note}

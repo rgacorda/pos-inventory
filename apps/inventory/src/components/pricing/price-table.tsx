@@ -2,17 +2,20 @@
 
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import {
+  categoryKey,
   grossMargin,
   marginLevel,
   PRICE_FORMAT_LABELS,
   PRICE_FORMATS,
   productPricing,
   roundMoney,
+  type BulkPricingRule,
   type FormatPricing,
   type MarginLevel,
   type MarginThresholds,
   type PriceFormat,
 } from "@pos/shared-utils";
+import { BulkRuleBadge, BulkRuleMenu } from "@/components/pricing/bulk-rule";
 import { MARGIN_LEVELS, MarginBadge } from "@/components/pricing/margin-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -44,6 +47,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { apiClient, type PricingProduct } from "@/lib/api-client";
+import { categoryOptions, peso, signedPeso } from "@/lib/pricing";
 import {
   ERROR_MESSAGES,
   showErrorFromException,
@@ -66,15 +70,6 @@ interface Edit {
   newMargin: number | null;
   error: string | null;
 }
-
-const peso = (value: number) =>
-  `₱${value.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const signedPeso = (value: number) =>
-  `${value > 0 ? "+" : value < 0 ? "−" : ""}${peso(Math.abs(value))}`;
-
-/** Categories are typed by hand, so "Hardware" and "hardware " are one. */
-const categoryKey = (category: string | null) =>
-  (category ?? "").trim().replace(/\s+/g, " ").toLowerCase();
 
 /** What a typed price would do, or null when it is blank or unchanged. */
 function readEdit(pricing: FormatPricing, draft: string | undefined): Edit | null {
@@ -99,6 +94,7 @@ export function PriceTable({
   loading,
   thresholds,
   lowOnly,
+  isAdmin,
   drafts,
   setDrafts,
   onSaved,
@@ -109,6 +105,8 @@ export function PriceTable({
   thresholds: MarginThresholds;
   /** Only products with a negative, critical, or low margin. */
   lowOnly: boolean;
+  /** Admins decide which products bulk changes may touch. */
+  isAdmin: boolean;
   /** Kept by the page, so changing tabs does not lose them. */
   drafts: PriceDrafts;
   setDrafts: Dispatch<SetStateAction<PriceDrafts>>;
@@ -126,14 +124,10 @@ export function PriceTable({
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const categories = useMemo(() => {
-    const labels = new Map<string, string>();
-    for (const product of products) {
-      const key = categoryKey(product.category);
-      if (key && !labels.has(key)) labels.set(key, product.category!.trim());
-    }
-    return [...labels].sort((a, b) => a[1].localeCompare(b[1]));
-  }, [products]);
+  const categories = useMemo(
+    () => categoryOptions(products).filter(([key]) => key),
+    [products],
+  );
 
   const suppliers = useMemo(() => {
     const names = new Map<string, string>();
@@ -437,7 +431,8 @@ export function PriceTable({
                         {product.name}{" "}
                         {product.status !== "ACTIVE" ? (
                           <Badge variant="outline">Inactive</Badge>
-                        ) : null}
+                        ) : null}{" "}
+                        <BulkRuleBadge rule={product.bulkPricing} />
                       </div>
                       <div className="text-xs text-muted-foreground">
                         {[product.sku, product.category?.trim()]
@@ -450,27 +445,37 @@ export function PriceTable({
                     </TableCell>
                     {PRICE_FORMATS.map((key) => priceCells(product, pricing, key))}
                     <TableCell className="text-right align-top">
-                      {rowEdits.length > 0 ? (
-                        <div className="flex justify-end gap-2">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => discard(product.id)}
-                          >
-                            Undo
-                          </Button>
-                          <Button
-                            size="sm"
-                            disabled={rowEdits.some((edit) => edit.error)}
-                            onClick={() => {
-                              setNote("");
-                              setConfirming(product);
-                            }}
-                          >
-                            Save
-                          </Button>
-                        </div>
-                      ) : null}
+                      <div className="flex justify-end gap-2">
+                        {rowEdits.length > 0 ? (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => discard(product.id)}
+                            >
+                              Undo
+                            </Button>
+                            <Button
+                              size="sm"
+                              disabled={rowEdits.some((edit) => edit.error)}
+                              onClick={() => {
+                                setNote("");
+                                setConfirming(product);
+                              }}
+                            >
+                              Save
+                            </Button>
+                          </>
+                        ) : null}
+                        {isAdmin ? (
+                          <BulkRuleMenu
+                            product={product}
+                            onChanged={(bulkPricing: BulkPricingRule) =>
+                              onSaved(product.id, { bulkPricing })
+                            }
+                          />
+                        ) : null}
+                      </div>
                     </TableCell>
                   </TableRow>
                 );

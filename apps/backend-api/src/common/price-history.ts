@@ -40,6 +40,49 @@ export function priceDifferences(before: PricedProduct, after: PricedProduct) {
   });
 }
 
+interface PriceChangeDetails {
+  method: PriceChangeMethod;
+  actor?: StockActor | null;
+  note?: string | null;
+  batchId?: string;
+  deliveryId?: string | null;
+  restoredFromId?: string | null;
+}
+
+/** History rows for one product, one per selling price that changed. */
+export function priceChangeRows(
+  before: PricedProduct,
+  product: ProductEntity,
+  details: PriceChangeDetails,
+) {
+  const batchId = details.batchId ?? randomUUID();
+  return priceDifferences(before, product).map((difference) => ({
+    ...difference,
+    organizationId: product.organizationId,
+    productId: product.id,
+    productName: product.name,
+    sku: product.sku ?? null,
+    category: product.category ?? null,
+    method: details.method,
+    note: details.note?.trim() || null,
+    batchId,
+    deliveryId: details.deliveryId ?? null,
+    restoredFromId: details.restoredFromId ?? null,
+    changedByUserId: details.actor?.id || details.actor?.userId || null,
+    changedByName: details.actor?.name || details.actor?.email || 'System',
+  }));
+}
+
+export async function insertPriceChanges(
+  manager: EntityManager,
+  rows: ReturnType<typeof priceChangeRows>,
+) {
+  // Postgres allows 65,535 values in one statement.
+  for (let start = 0; start < rows.length; start += 1000) {
+    await manager.insert(PriceChange, rows.slice(start, start + 1000));
+  }
+}
+
 /**
  * Adds every selling price that changed to the history. Called in the same
  * transaction as the change, so neither is saved without the other.
@@ -48,34 +91,7 @@ export async function recordPriceChanges(
   manager: EntityManager,
   before: PricedProduct,
   product: ProductEntity,
-  details: {
-    method: PriceChangeMethod;
-    actor?: StockActor | null;
-    note?: string | null;
-    batchId?: string;
-    deliveryId?: string | null;
-    restoredFromId?: string | null;
-  },
+  details: PriceChangeDetails,
 ) {
-  const differences = priceDifferences(before, product);
-  if (differences.length === 0) return;
-  const batchId = details.batchId ?? randomUUID();
-  await manager.insert(
-    PriceChange,
-    differences.map((difference) => ({
-      ...difference,
-      organizationId: product.organizationId,
-      productId: product.id,
-      productName: product.name,
-      sku: product.sku ?? null,
-      category: product.category ?? null,
-      method: details.method,
-      note: details.note?.trim() || null,
-      batchId,
-      deliveryId: details.deliveryId ?? null,
-      restoredFromId: details.restoredFromId ?? null,
-      changedByUserId: details.actor?.id || details.actor?.userId || null,
-      changedByName: details.actor?.name || details.actor?.email || 'System',
-    })),
-  );
+  await insertPriceChanges(manager, priceChangeRows(before, product, details));
 }

@@ -1,6 +1,7 @@
 import { registerAs } from '@nestjs/config';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { NonNegativeStock1797897600000 } from '../migrations/1797897600000-non-negative-stock';
+import { BulkPricing1798070400000 } from '../migrations/1798070400000-bulk-pricing';
 import { PriceChanges1797984000000 } from '../migrations/1797984000000-price-changes';
 import { CountTime1797897800000 } from '../migrations/1797897800000-count-time';
 import { ClientRequestIds1797897700000 } from '../migrations/1797897700000-client-request-ids';
@@ -17,6 +18,7 @@ export default registerAs(
       ClientRequestIds1797897700000,
       CountTime1797897800000,
       PriceChanges1797984000000,
+      BulkPricing1798070400000,
     ],
     migrationsRun: true,
     synchronize:

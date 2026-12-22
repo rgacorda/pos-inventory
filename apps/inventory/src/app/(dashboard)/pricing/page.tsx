@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { DEFAULT_MARGIN_THRESHOLDS, type MarginThresholds } from "@pos/shared-utils";
+import { BulkAdjustment } from "@/components/pricing/bulk-adjustment";
+import { CategoryMargins } from "@/components/pricing/category-margins";
 import { MarginThresholdsDialog } from "@/components/pricing/margin-thresholds-dialog";
 import { PriceHistoryPanel } from "@/components/pricing/price-history-panel";
 import { PriceTable, type PriceDrafts } from "@/components/pricing/price-table";
@@ -11,7 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { apiClient, type PricingProduct } from "@/lib/api-client";
 import { ERROR_MESSAGES, showErrorFromException } from "@/lib/toast-utils";
 
-const SECTIONS = ["prices", "low", "history"] as const;
+const SECTIONS = ["prices", "low", "categories", "bulk", "history"] as const;
 type Section = (typeof SECTIONS)[number];
 
 export default function PricingPage() {
@@ -24,6 +26,7 @@ export default function PricingPage() {
     DEFAULT_MARGIN_THRESHOLDS,
   );
   const [drafts, setDrafts] = useState<PriceDrafts>({});
+  const [bulkCategory, setBulkCategory] = useState<string | null>(null);
   const [editingLevels, setEditingLevels] = useState(false);
 
   useEffect(() => {
@@ -36,6 +39,7 @@ export default function PricingPage() {
         return;
       }
       setRole(user.role);
+      if (requested === "bulk" && user.role !== "ADMIN") setSection("prices");
     } catch {
       router.replace("/");
     }
@@ -69,12 +73,17 @@ export default function PricingPage() {
   }
 
   const isAdmin = role === "ADMIN";
+  const open = (next: Section) => {
+    setSection(next);
+    router.replace(`/pricing?section=${next}`);
+  };
   const table = (lowOnly: boolean) => (
     <PriceTable
       products={products}
       loading={loading}
       thresholds={thresholds}
       lowOnly={lowOnly}
+      isAdmin={isAdmin}
       drafts={drafts}
       setDrafts={setDrafts}
       onSaved={(id, prices) =>
@@ -107,22 +116,50 @@ export default function PricingPage() {
 
       <Tabs
         value={section}
-        onValueChange={(value) => {
-          setSection(value as Section);
-          router.replace(`/pricing?section=${value}`);
-        }}
+        onValueChange={(value) => open(value as Section)}
       >
-        <TabsList>
-          <TabsTrigger value="prices">Product prices</TabsTrigger>
-          <TabsTrigger value="low">Low margin</TabsTrigger>
-          <TabsTrigger value="history">Price history</TabsTrigger>
-        </TabsList>
+        <div className="overflow-x-auto">
+          <TabsList>
+            <TabsTrigger value="prices">Product prices</TabsTrigger>
+            <TabsTrigger value="low">Low margin</TabsTrigger>
+            <TabsTrigger value="categories">Categories</TabsTrigger>
+            {isAdmin ? <TabsTrigger value="bulk">Bulk change</TabsTrigger> : null}
+            <TabsTrigger value="history">Price history</TabsTrigger>
+          </TabsList>
+        </div>
         <TabsContent value="prices" className="pt-4">
           {table(false)}
         </TabsContent>
         <TabsContent value="low" className="pt-4">
           {table(true)}
         </TabsContent>
+        <TabsContent value="categories" className="pt-4">
+          <CategoryMargins
+            products={products}
+            loading={loading}
+            thresholds={thresholds}
+            onAdjust={
+              isAdmin
+                ? (category) => {
+                    setBulkCategory(category);
+                    open("bulk");
+                  }
+                : undefined
+            }
+          />
+        </TabsContent>
+        {isAdmin ? (
+          <TabsContent value="bulk" className="pt-4">
+            <BulkAdjustment
+              products={products}
+              loading={loading}
+              thresholds={thresholds}
+              category={bulkCategory}
+              onCategoryChange={setBulkCategory}
+              onReload={load}
+            />
+          </TabsContent>
+        ) : null}
         <TabsContent value="history" className="pt-4">
           <PriceHistoryPanel
             isAdmin={isAdmin}

@@ -15,13 +15,12 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { PRICE_FORMATS } from '@pos/shared-utils';
+import { MAX_PRICE, PRICE_FORMATS } from '@pos/shared-utils';
 import type { PriceFormat } from '@pos/shared-utils';
 import { PRICE_CHANGE_METHODS } from '../../../entities/price-change.entity';
 import type { PriceChangeMethod } from '../../../entities/price-change.entity';
 
 const MONEY = { maxDecimalPlaces: 2 };
-const MAX_PRICE = 99_999_999.99;
 
 export class PriceEditDto {
   @IsIn(PRICE_FORMATS)
@@ -103,6 +102,11 @@ export class ListPriceChangesDto {
   @IsUUID()
   @IsOptional()
   productId?: string;
+
+  /** Every price changed in one save or one bulk adjustment. */
+  @IsUUID()
+  @IsOptional()
+  batchId?: string;
 
   /** Matches product name, SKU, category, or the person. */
   @IsString()
