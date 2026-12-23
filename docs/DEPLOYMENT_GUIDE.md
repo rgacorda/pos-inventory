@@ -1562,10 +1562,12 @@ mkdir -p backups
 docker compose exec -T postgres pg_dump -U pos_user -Fc pos_db > backups/practice.dump
 docker compose exec -T postgres createdb -U pos_user pos_rehearsal
 docker compose exec -T postgres pg_restore -U pos_user -d pos_rehearsal --exit-on-error < backups/practice.dump
+docker compose exec -T postgres psql -U pos_user -d pos_rehearsal < pos-system/migration-production-update.sql
 docker compose run --rm --no-deps backend sh -c 'DATABASE_URL="${DATABASE_URL%/*}/pos_rehearsal" exec node dist/main'
 ```
-Wait for `Backend API running`, then press Ctrl+C. If it stops with an error, do
-not continue. The live store has not changed. Afterwards, remove only the copy:
+The migration must print `MIGRATION OK`. Then wait for `Backend API running` and
+press Ctrl+C. If either stops with an error, do not continue. The live store has
+not changed. Afterwards, remove only the copy:
 ```bash
 docker compose exec -T postgres dropdb -U pos_user pos_rehearsal
 ```
@@ -1585,7 +1587,14 @@ docker compose exec -T postgres pg_dump -U pos_user -Fc pos_db > backups/before-
 docker compose exec -T postgres pg_restore --list < backups/before-upgrade.dump | grep -c 'TABLE DATA'
 ls -lh backups/before-upgrade.dump
 ```
-Continue only after `BACKUP OK`, and copy the file off the server. Then:
+Continue only after `BACKUP OK`, and copy the file off the server. Then update the
+database:
+```bash
+docker compose exec -T postgres psql -U pos_user -d pos_db < pos-system/migration-production-update.sql
+```
+It keeps all data, and must print `MIGRATION OK`. On any error nothing was
+changed: stop here and start the old backend again with
+`docker compose start backend`. After `MIGRATION OK`:
 ```bash
 docker compose up -d --no-deps backend
 docker compose logs -f backend
@@ -1607,8 +1616,10 @@ docker compose exec nginx nginx -s reload
 ```
 Registers still on the old POS version keep working.
 
-**What the first start changes:** stock below zero becomes 0. The old quantities
-are kept in the `stock_negative_resets` table.
+**What the update changes:** it adds tables and columns, and stock below zero
+becomes 0. The old quantities are kept in the `stock_negative_resets` table. No
+table, column, or row is deleted. The backend makes the same changes at startup
+if the SQL file was skipped.
 
 **Going back:** prefer fixing the new version. An older backend must not run on
 the upgraded database: stock can no longer go below zero there, so it would fail
