@@ -33,6 +33,11 @@ export class VarianceCountItemDto {
   @IsInt()
   systemQuantity?: number;
 
+  /** The time the server sent with that stock number. */
+  @IsOptional()
+  @IsDateString()
+  stockReadAt?: string;
+
   /** How long ago the count was entered. A duration needs no matching clocks. */
   @IsOptional()
   @IsInt()

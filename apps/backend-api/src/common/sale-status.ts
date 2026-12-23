@@ -22,14 +22,26 @@ export function isSaleStatus(status: string | null | undefined): boolean {
 }
 
 /**
- * An exchange may put returned units back once. A void already put the
- * whole sale back, and a second exchange must not add those units again.
+ * Whether the units of one exchange still have to go back into stock. A void
+ * already put the whole sale back. A register that is online reports the same
+ * exchange twice, directly and with the sale it uploads, and only the first
+ * may count. An exchange made on another register is a different one.
  */
-export function exchangeShouldRestoreStock(order: {
-  exchangedAt?: Date | string | null;
-  status?: string | null;
-}): boolean {
-  if (order.exchangedAt) return false;
+export function exchangeShouldRestoreStock(
+  order: {
+    exchangedAt?: Date | string | null;
+    status?: string | null;
+    returnedItems?: Array<{ exchangePosLocalId?: string }> | null;
+  },
+  exchange?: { posLocalId: string; isOnlyExchange: boolean },
+): boolean {
   if (order.status === OrderStatus.VOID) return false;
-  return true;
+  if (!order.exchangedAt) return true;
+  if (!exchange) return false;
+  const recorded = (order.returnedItems ?? []).flatMap(
+    (line) => line.exchangePosLocalId ?? [],
+  );
+  // Returns saved before they named their exchange belong to the first one.
+  if (recorded.length === 0) return !exchange.isOnlyExchange;
+  return !recorded.includes(exchange.posLocalId);
 }

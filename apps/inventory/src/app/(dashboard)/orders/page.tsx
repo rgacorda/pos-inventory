@@ -265,7 +265,9 @@ export default function OrdersPage() {
       await apiClient.voidOrder(selectedOrder.id);
       
       showSuccessToast("Order Voided Successfully", {
-        description: "Stock has been restored for the items still out on this order.",
+        description: selectedOrder.exchangeRef
+          ? `Stock is restored, and sale ${selectedOrder.exchangeRef} is as it was before this exchange.`
+          : "Stock has been restored for the items still out on this order.",
       });
 
       // Refresh orders list
@@ -289,6 +291,8 @@ export default function OrdersPage() {
     if (!order) return false;
     // Completed sales and exchange sales both took stock. Pending drafts
     // have not reached the server as a sale, and a void cannot be voided again.
+    // An exchanged sale waits until its exchange is voided.
+    if (order.exchangedAt && order.exchangeChild) return false;
     return order.status === "SYNCED" || order.status === "EXCHANGE";
   };
 
@@ -631,6 +635,13 @@ export default function OrdersPage() {
                   <ul className="list-disc list-inside mt-1 space-y-1">
                     <li>Mark the order as VOIDED</li>
                     <li><strong>Restore stock</strong> for items still out on this order</li>
+                    {selectedOrder?.exchangeRef && (
+                      <li>
+                        <strong>Undo the return</strong> on sale {selectedOrder.exchangeRef}, unless that
+                        sale was voided too. Its returned items come off stock again, and it can be
+                        exchanged again.
+                      </li>
+                    )}
                     <li>Record void audit trail (who voided, when)</li>
                     <li>Keep order visible for financial records</li>
                   </ul>

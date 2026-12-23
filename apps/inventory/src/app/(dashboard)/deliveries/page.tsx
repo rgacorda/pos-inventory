@@ -759,7 +759,7 @@ export default function InventoryDeliveriesPage() {
             <AlertDialogDescription>
               It will leave the Deliveries list. Stock stays as it is, and
               Financials still includes it, until you permanently delete it
-              from Archive.
+              from Archive. Products counted since keep their counted stock.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

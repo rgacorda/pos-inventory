@@ -8,6 +8,7 @@ import {
   ManyToOne,
   JoinColumn,
 } from 'typeorm';
+import type { StockMoves } from '../common/moved-stock';
 
 export interface InventoryReturnItem {
   productId: string;
@@ -89,6 +90,17 @@ export class InventoryReturn {
 
   @Column({ type: 'jsonb', nullable: true })
   replacementItems: InventoryReturnItem[] | null;
+
+  /**
+   * What the returned items and their replacements did to stock, and when, so
+   * undoing them leaves alone what never moved or was counted since. Null on
+   * returns saved before these existed.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  stockTaken: StockMoves | null;
+
+  @Column({ type: 'jsonb', nullable: true })
+  stockAdded: StockMoves | null;
 
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   returnedTotalCost: number;

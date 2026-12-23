@@ -85,8 +85,9 @@ export class OrdersController {
   async lookup(
     @Query('orderNumber') orderNumber: string,
     @CurrentUser() user: any,
+    @Query('posLocalId') posLocalId?: string,
   ) {
-    return this.ordersService.findByOrderNumber(orderNumber, user);
+    return this.ordersService.findByOrderNumber(orderNumber, user, posLocalId);
   }
 
   @Get(':id')

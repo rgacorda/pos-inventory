@@ -8,7 +8,18 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
-import { In, IsNull, Repository, QueryFailedError, DataSource, EntityManager } from 'typeorm';
+import {
+  Between,
+  DataSource,
+  EntityManager,
+  FindOptionsWhere,
+  In,
+  IsNull,
+  Not,
+  QueryFailedError,
+  Raw,
+  Repository,
+} from 'typeorm';
 import { OrderEntity } from '../../entities/order.entity';
 import { UserEntity } from '../../entities/user.entity';
 import { OrderItemEntity } from '../../entities/order-item.entity';
@@ -27,7 +38,11 @@ import {
   capReturnedLines,
   quantitiesStillSold,
 } from '../../common/stock-quantity';
-import { returnSaleStock } from '../../common/sale-stock';
+import {
+  lockProducts,
+  retakeSaleStock,
+  returnSaleStock,
+} from '../../common/sale-stock';
 import {
   loadProductUnitCosts,
   recordedUnitCost,
@@ -776,10 +791,12 @@ export class OrdersService {
         {
           exchangeRef: order.orderNumber,
           organizationId: order.organizationId,
+          status: Not(OrderStatus.VOID),
         },
         {
           exchangeRef: order.posLocalId,
           organizationId: order.organizationId,
+          status: Not(OrderStatus.VOID),
         },
       ],
       select: { id: true, orderNumber: true, returnedItems: true },
@@ -1049,6 +1066,22 @@ export class OrdersService {
         throw new BadRequestException('Order is already voided');
       }
 
+      // The customer kept the replacement and got credit for the return, so
+      // refunding this sale as well would pay them twice.
+      const exchange = await queryRunner.manager.findOne(OrderEntity, {
+        where: {
+          organizationId: lockedOrder.organizationId,
+          exchangeRef: In([lockedOrder.orderNumber, lockedOrder.posLocalId]),
+          status: Not(OrderStatus.VOID),
+        },
+        order: { createdAt: 'ASC' },
+      });
+      if (exchange) {
+        throw new BadRequestException(
+          `This sale was exchanged. Void exchange ${exchange.orderNumber} first.`,
+        );
+      }
+
       // Load order items
       const items = await queryRunner.manager.find(OrderItemEntity, {
         where: { orderId: lockedOrder.id },
@@ -1063,12 +1096,36 @@ export class OrdersService {
         : lockedOrder.exchangedAt
           ? quantitiesStillSold(items, lockedOrder.returnedItems || [])
           : items;
-      const restoredCount = await returnSaleStock(
+      const exchanged = await this.lockExchangedSale(
+        queryRunner.manager,
+        lockedOrder,
+      );
+      // Both sales can hold the same products, so they are locked together.
+      await lockProducts(
+        queryRunner.manager,
+        [...stockLines, ...(exchanged?.lines ?? [])].map(
+          (line) => line.productId,
+        ),
+        lockedOrder.organizationId,
+      );
+      const putBack = await returnSaleStock(
         queryRunner.manager,
         lockedOrder,
         stockLines,
         requestingUser,
       );
+      if (exchanged) {
+        await queryRunner.manager.save(OrderEntity, exchanged.sale);
+        await retakeSaleStock(
+          queryRunner.manager,
+          exchanged.sale,
+          exchanged.lines,
+          requestingUser,
+        );
+        this.logger.log(
+          `Voided exchange ${lockedOrder.orderNumber}: sale ${exchanged.sale.orderNumber} is ${exchanged.sale.exchangedAt ? 'still exchanged by another' : 'open again'}.`,
+        );
+      }
       await this.refundCompletedPayments(queryRunner.manager, lockedOrder);
       await this.reverseLoyalty(queryRunner.manager, lockedOrder);
 
@@ -1081,7 +1138,7 @@ export class OrdersService {
       await queryRunner.commitTransaction();
 
       this.logger.log(
-        `Order ${lockedOrder.orderNumber} voided successfully. Stock restored for ${restoredCount} items.`,
+        `Order ${lockedOrder.orderNumber} voided successfully. Stock restored for ${putBack.size} items.`,
       );
 
       return this.findOne(lockedOrder.id, requestingUser);
@@ -1092,6 +1149,51 @@ export class OrdersService {
     } finally {
       await queryRunner.release();
     }
+  }
+
+  /**
+   * The sale an exchange belongs to, locked and set back to how it was
+   * without that exchange, with the lines the customer now has again. The
+   * caller saves it. Null when the order is no exchange, or its sale was
+   * voided or never marked: a void already settled the whole sale.
+   */
+  private async lockExchangedSale(manager: EntityManager, exchange: OrderEntity) {
+    const { organizationId, exchangeRef } = exchange;
+    if (!exchangeRef) return null;
+    const sale = await manager.findOne(OrderEntity, {
+      where: [
+        { organizationId, orderNumber: exchangeRef },
+        { organizationId, posLocalId: exchangeRef },
+      ],
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!sale?.exchangedAt || sale.status === OrderStatus.VOID) return null;
+
+    const others = await manager.find(OrderEntity, {
+      where: {
+        organizationId,
+        exchangeRef: In([sale.orderNumber, sale.posLocalId]),
+        id: Not(exchange.id),
+      },
+      order: { createdAt: 'ASC' },
+    });
+    // Returns saved before they named their exchange belong to the first one.
+    const isFirst = others.every((o) => o.createdAt > exchange.createdAt);
+    const isUndone = (line: { exchangePosLocalId?: string }) =>
+      line.exchangePosLocalId
+        ? line.exchangePosLocalId === exchange.posLocalId
+        : isFirst;
+    const returned = sale.returnedItems ?? [];
+    const kept = returned.filter((line) => !isUndone(line));
+    const other = others.find((o) => o.status !== OrderStatus.VOID);
+
+    sale.returnedItems = kept.length > 0 ? kept : null;
+    if (other) {
+      sale.exchangedAt = other.completedAt ?? sale.exchangedAt;
+    } else if (kept.length === 0) {
+      sale.exchangedAt = null;
+    }
+    return { sale, lines: returned.filter(isUndone) };
   }
 
   /**
@@ -1115,31 +1217,44 @@ export class OrdersService {
     return order;
   }
 
-  async findByOrderNumber(orderNumber: string, requestingUser: any) {
+  /**
+   * Finds the sale on a receipt. A register that has the sale also sends its
+   * posLocalId, which is exact even when the number was changed on upload.
+   */
+  async findByOrderNumber(
+    orderNumber: string,
+    requestingUser: any,
+    posLocalId?: string,
+  ) {
     const normalized = orderNumber?.trim();
     if (!normalized) {
       throw new BadRequestException('Order number is required');
     }
+    const organizationId = requireOrganizationId(requestingUser);
+    const find = (where: FindOptionsWhere<OrderEntity>) =>
+      this.ordersRepository.findOne({
+        where: { ...where, organizationId },
+        relations: ['items', 'payments'],
+      });
 
-    const order = await this.ordersRepository.findOne({
-      where: { orderNumber: normalized },
-      relations: ['items', 'payments'],
-    });
-
+    let order = posLocalId ? await find({ posLocalId }) : null;
+    order ??= await find({ orderNumber: normalized });
+    if (!order) {
+      const id = await this.findOldReceipt(normalized, organizationId);
+      order = id ? await find({ id }) : null;
+    }
     if (!order) {
       throw new NotFoundException('Order not found');
     }
 
-    if (order.organizationId !== requireOrganizationId(requestingUser)) {
-      throw new NotFoundException('Order not found');
-    }
-
-    const exchangeChild = await this.ordersRepository.findOne({
+    const exchanges = await this.ordersRepository.find({
       where: {
         exchangeRef: order.orderNumber,
         organizationId: order.organizationId,
       },
+      order: { createdAt: 'ASC' },
     });
+    const isVoid = (o: OrderEntity) => o.status === OrderStatus.VOID;
 
     return {
       id: order.id,
@@ -1189,8 +1304,36 @@ export class OrdersService {
         createdAt: payment.createdAt,
         updatedAt: payment.updatedAt,
       })),
-      exchangeChildOrderNumber: exchangeChild?.orderNumber ?? null,
+      exchangeChildOrderNumber:
+        exchanges.find((o) => !isVoid(o))?.orderNumber ?? null,
+      // Voids are not sent to registers. One that made such an exchange needs
+      // to know it no longer counts.
+      voidedExchangePosLocalIds: exchanges
+        .filter(isVoid)
+        .map((o) => o.posLocalId),
     };
+  }
+
+  /**
+   * Registers used to print a number they never uploaded: the moment of the
+   * sale in milliseconds. The sale is the one completed at that moment. Two
+   * that close together cannot be told apart, so neither is returned.
+   */
+  private async findOldReceipt(orderNumber: string, organizationId: string) {
+    const printed = /^ORD-(\d{13})$/.exec(orderNumber);
+    if (!printed) return null;
+    const at = Number(printed[1]);
+    const matches = await this.ordersRepository.find({
+      where: {
+        organizationId,
+        completedAt: Between(new Date(at), new Date(at + 5)),
+        // Later sales have their printed number and are found by it.
+        orderNumber: Raw((column) => `${column} !~ '^ORD-[0-9]+$'`),
+      },
+      select: { id: true },
+      take: 2,
+    });
+    return matches.length === 1 ? matches[0].id : null;
   }
 
   async exchangeOrder(
@@ -1228,6 +1371,17 @@ export class OrdersService {
       if (lockedOrder.status === OrderStatus.VOID) {
         throw new BadRequestException('Cannot exchange a voided order');
       }
+      // A register can report an exchange again after it was voided.
+      const isVoided = await queryRunner.manager.exists(OrderEntity, {
+        where: {
+          organizationId: lockedOrder.organizationId,
+          posLocalId: dto.newOrderPosLocalId,
+          status: OrderStatus.VOID,
+        },
+      });
+      if (isVoided) {
+        throw new BadRequestException('This exchange was voided');
+      }
 
       const saleLines = await queryRunner.manager.find(OrderItemEntity, {
         where: { orderId: lockedOrder.id },
@@ -1245,7 +1399,7 @@ export class OrdersService {
         `Exchanging order ${lockedOrder.orderNumber} — restoring stock for ${returnedItems.length} returned item(s)`,
       );
 
-      const restoredCount = await returnSaleStock(
+      const putBack = await returnSaleStock(
         queryRunner.manager,
         lockedOrder,
         returnedItems,
@@ -1261,12 +1415,13 @@ export class OrdersService {
         unitPrice: item.unitPrice,
         total: item.total,
         ...(item.unitCost != null ? { unitCost: item.unitCost } : {}),
+        exchangePosLocalId: dto.newOrderPosLocalId,
       }));
       await queryRunner.manager.save(OrderEntity, lockedOrder);
       await queryRunner.commitTransaction();
 
       this.logger.log(
-        `Order ${lockedOrder.orderNumber} exchanged successfully. Stock restored for ${restoredCount} returned item(s).`,
+        `Order ${lockedOrder.orderNumber} exchanged successfully. Stock restored for ${putBack.size} returned item(s).`,
       );
 
       return this.findInOrganization(lockedOrder.id, requestingUser);

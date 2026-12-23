@@ -25,6 +25,8 @@ import {
   toStockUnits,
 } from '../../common/stock-quantity';
 import {
+  baselineCorrection,
+  countTime,
   lockProduct,
   lockProducts,
   settleShortagesByCount,
@@ -71,6 +73,14 @@ export function resolvePendingBaseline(
   return toStockUnits(liveStock);
 }
 
+/** The printed count is the one still waiting, not a copy it outlived. */
+function isSavedCount(
+  row: { quantity: number },
+  pending: InventoryVarianceCount | null,
+): boolean {
+  return pending?.countedQuantity === row.quantity;
+}
+
 const PRINT_CLOCK_TOLERANCE_MS = 60 * 60 * 1000;
 
 type SummaryPlan =
@@ -108,7 +118,7 @@ export function planSummaryRow(
       skip: 'Its stock was already updated from this count or a newer one.',
     };
   }
-  if (pending && pending.countedQuantity === row.quantity) {
+  if (pending && isSavedCount(row, pending)) {
     // The saved count also knows about sales uploaded late.
     return { baseline: pending.systemQuantity, countedAt: pending.countedAt };
   }
@@ -374,14 +384,23 @@ export class InventoryVariancesService implements OnModuleInit {
     const organizationId = this.requireOrganization(user);
     const product = await this.productsRepository.findOne({
       where: { id: productId, organizationId, deletedAt: IsNull() },
-      select: { id: true, stockQuantity: true, infiniteStock: true },
+      select: { id: true, infiniteStock: true },
     });
     if (!product || product.infiniteStock) {
       throw new NotFoundException('Product not found');
     }
+    // One statement, so the time belongs to this exact number.
+    const [live] = await this.dataSource.query<
+      Array<{ stockQuantity: number; readAt: Date }>
+    >(
+      `SELECT "stockQuantity", clock_timestamp() AS "readAt"
+       FROM products WHERE id = $1`,
+      [product.id],
+    );
     return {
       productId: product.id,
-      stockQuantity: toStockUnits(product.stockQuantity),
+      stockQuantity: toStockUnits(live?.stockQuantity),
+      readAt: live?.readAt,
     };
   }
 
@@ -391,6 +410,7 @@ export class InventoryVariancesService implements OnModuleInit {
       productId: string;
       countedQuantity: number;
       systemQuantity?: number;
+      stockReadAt?: string;
       countedAgoMs?: number;
     }[],
   ) {
@@ -455,11 +475,21 @@ export class InventoryVariancesService implements OnModuleInit {
             id: In(extras.map((count) => count.id)),
           });
         }
-        const systemQuantity = resolvePendingBaseline(
-          item.systemQuantity,
-          live.get(productId) ?? 0,
-        );
-        const countedAt = new Date(+now - (item.countedAgoMs ?? 0));
+        const countedAt = countTime(now, item);
+        const reported = item.systemQuantity != null;
+        const systemQuantity =
+          resolvePendingBaseline(
+            item.systemQuantity,
+            live.get(productId) ?? 0,
+          ) +
+          (reported
+            ? await baselineCorrection(
+                manager,
+                organizationId,
+                productId,
+                countedAt,
+              )
+            : 0);
         if (current) {
           current.countedQuantity = item.countedQuantity;
           current.systemQuantity = systemQuantity;
@@ -823,13 +853,17 @@ export class InventoryVariancesService implements OnModuleInit {
         continue;
       }
       const stockAtCount = row.stockAtCount;
+      const [pending, applied] = history(product.id);
       const plan: SummaryPlan =
         stockAtCount === null
           ? { skip: 'Its stock at count could not be read from the PDF.' }
-          : planSummaryRow(
+          : await this.correctPrintedBaseline(
+              this.dataSource.manager,
+              { organizationId, productId: product.id },
               { quantity: row.quantity, stockAtCount },
               printedAt,
-              ...history(product.id),
+              pending,
+              applied,
             );
       if ('skip' in plan || stockAtCount === null) {
         skipped.push({
@@ -895,6 +929,30 @@ export class InventoryVariancesService implements OnModuleInit {
       summary.rows,
       summary.printedAt > now ? now : summary.printedAt,
     );
+  }
+
+  /**
+   * planSummaryRow, with a printed baseline brought up to date. Nothing has
+   * corrected it since it was printed, unlike the one on a saved count.
+   */
+  private async correctPrintedBaseline(
+    manager: EntityManager,
+    product: { organizationId: string; productId: string },
+    row: { quantity: number; stockAtCount: number },
+    printedAt: Date,
+    pending: InventoryVarianceCount | null,
+    applied: InventoryVarianceCount[],
+  ): Promise<SummaryPlan> {
+    const plan = planSummaryRow(row, printedAt, pending, applied);
+    if ('skip' in plan || isSavedCount(row, pending)) return plan;
+    const correction = await baselineCorrection(
+      manager,
+      product.organizationId,
+      product.productId,
+      plan.countedAt,
+      printedAt,
+    );
+    return { ...plan, baseline: plan.baseline + correction };
   }
 
   /** Looks up the pending and recently applied counts of a product. */
@@ -1023,7 +1081,14 @@ export class InventoryVariancesService implements OnModuleInit {
           true,
         );
         const [pending, applied] = history(productId);
-        const plan = planSummaryRow(row, printedAt, pending, applied);
+        const plan = await this.correctPrintedBaseline(
+          queryRunner.manager,
+          { organizationId, productId },
+          row,
+          printedAt,
+          pending,
+          applied,
+        );
         if ('skip' in plan) {
           skipped.push({
             sku: row.sku,

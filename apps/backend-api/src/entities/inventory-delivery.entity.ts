@@ -8,6 +8,7 @@ import {
   ManyToOne,
   JoinColumn,
 } from 'typeorm';
+import type { StockMoves } from '../common/moved-stock';
 
 @Entity('inventory_deliveries')
 @Index(
@@ -143,6 +144,14 @@ export class InventoryDelivery {
     /** Set on read when this product has been archived. Not stored on write. */
     productDeleted?: boolean;
   }>;
+
+  /**
+   * What this delivery did to stock, and when, so undoing it leaves alone
+   * what never reached stock or was counted since. Set by the server; null on
+   * deliveries saved before it existed.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  stockAdded: StockMoves | null;
 
   /**
    * Append-only log of item edits. Receiving a delivery without changing

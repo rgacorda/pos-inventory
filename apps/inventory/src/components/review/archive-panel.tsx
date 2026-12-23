@@ -481,9 +481,9 @@ export function ArchivePanel() {
               {pendingDelete?.kind === "product" &&
                 "This removes the product for good. It fails if the product is still used by an order or another record."}
               {pendingDelete?.kind === "delivery" &&
-                "This removes the delivery and reverses any stock it added. It also drops out of Financials."}
+                "This removes the delivery and reverses any stock it added, except for products counted since. It also drops out of Financials."}
               {pendingDelete?.kind === "return" &&
-                "This removes the return and reverses the stock it changed."}
+                "This removes the return and reverses the stock it changed, except for products counted since."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -511,7 +511,7 @@ export function ArchivePanel() {
             <AlertDialogDescription>
               {pendingBulk === "restore"
                 ? `This puts ${archivedSummary} back.`
-                : `This permanently deletes ${archivedSummary}. Deliveries reverse the stock they added, and returns reverse the stock they changed. A product still used by an order or another record stays archived.`}
+                : `This permanently deletes ${archivedSummary}. Deliveries reverse the stock they added, and returns reverse the stock they changed. Products counted since keep their counted stock. A product still used by an order or another record stays archived.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

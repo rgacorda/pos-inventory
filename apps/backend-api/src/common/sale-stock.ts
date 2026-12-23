@@ -4,8 +4,10 @@ import {
   ShortageActivity,
 } from '../entities/inventory-shortage.entity';
 import { InventoryVarianceCount } from '../entities/inventory-variance-count.entity';
+import type { OrderEntity } from '../entities/order.entity';
 import { OrderItemEntity } from '../entities/order-item.entity';
 import { ProductEntity } from '../entities/product.entity';
+import { TerminalEntity } from '../entities/terminal.entity';
 import { adjustTrackedStock, sumStockByProduct } from './stock-quantity';
 
 export interface StockActor {
@@ -71,6 +73,114 @@ async function countTakenAfter(
     order: { countedAt: 'ASC' },
     lock: { mode: 'pessimistic_write' },
   });
+}
+
+/**
+ * Moves stock for units that came or went at `at`, when that is only known
+ * now. The first count after `at` saw the shelf with them. If it was applied,
+ * stock is already right, and only what it compared with is corrected.
+ * The caller holds the product lock.
+ */
+export async function moveStockAt(
+  manager: EntityManager,
+  organizationId: string,
+  productId: string,
+  delta: number,
+  at: Date,
+) {
+  const count = await countTakenAfter(manager, organizationId, productId, at);
+  if (count) {
+    count.systemQuantity += delta;
+    await manager.save(count);
+    if (count.status === 'APPLIED') return;
+  }
+  await adjustTrackedStock(manager, productId, delta, organizationId);
+}
+
+/** The count of this product still waiting to be applied, if there is one. */
+async function waitingCount(
+  manager: EntityManager,
+  organizationId: string | null | undefined,
+  productId: string,
+) {
+  if (!organizationId) return null;
+  return manager.findOne(InventoryVarianceCount, {
+    where: { organizationId, productId, status: 'PENDING' },
+    lock: { mode: 'pessimistic_write' },
+  });
+}
+
+/**
+ * When a shelf was counted, by the server's clock. `stockReadAt` is the time
+ * the server gave out with the stock number, so it is exact. Pages opened
+ * before that existed only know how long ago it was.
+ */
+export function countTime(
+  now: Date,
+  reported: { stockReadAt?: string; countedAgoMs?: number },
+): Date {
+  if (reported.stockReadAt) {
+    return new Date(Math.min(+now, +new Date(reported.stockReadAt)));
+  }
+  return new Date(+now - (reported.countedAgoMs ?? 0));
+}
+
+/**
+ * What to add to a baseline that was read at `readAt` and is only saved now.
+ * Once a count is saved, takeSaleStock and returnSaleStock keep its baseline
+ * right. This does the same for whatever arrived before there was a count to
+ * correct: sales and returns from before `countedAt` that were uploaded since,
+ * and units short before it that were cancelled since.
+ * The caller holds the product lock.
+ */
+export async function baselineCorrection(
+  manager: EntityManager,
+  organizationId: string,
+  productId: string,
+  countedAt: Date,
+  readAt: Date = countedAt,
+): Promise<number> {
+  // createdAt has no time zone of its own, so the database compares it.
+  const [row] = await manager.query<
+    Array<{ sold: number; returned: number; cancelled: number }>
+  >(
+    `SELECT
+       (SELECT COALESCE(SUM(i."quantity"), 0)
+          FROM orders o
+          JOIN order_items i ON i."orderId" = o.id
+         WHERE o."organizationId" = $1::uuid
+           AND o."createdAt" > $4::timestamptz
+           AND o."soldAt" < $3::timestamptz
+           AND i."productId" = $2::text
+           AND (i."stockDeducted" > 0 OR EXISTS (
+             SELECT 1 FROM inventory_shortages s
+              WHERE s."orderId" = o.id AND s."productId"::text = i."productId"))
+           -- An applied count in between already took these units off.
+           AND NOT EXISTS (
+             SELECT 1 FROM inventory_variance_counts c
+              WHERE c."organizationId" = o."organizationId"
+                AND c."productId"::text = i."productId"
+                AND c.status = 'APPLIED'
+                AND c."countedAt" > o."soldAt"
+                AND c."countedAt" < $3::timestamptz)
+       )::int AS sold,
+       (SELECT COALESCE(SUM((line->>'restocked')::int), 0)
+          FROM orders o, jsonb_array_elements(o."returnedItems") line
+         WHERE o."organizationId" = $1::uuid
+           AND o."createdAt" > $4::timestamptz
+           AND o."soldAt" < $3::timestamptz
+           AND line->>'productId' = $2::text
+       )::int AS returned,
+       (SELECT COALESCE(SUM((entry->>'cancelledUnits')::int), 0)
+          FROM inventory_shortages s, jsonb_array_elements(s.activity) entry
+         WHERE s."organizationId" = $1::uuid
+           AND s."productId"::text = $2::text
+           AND s."createdAt" <= $3::timestamptz
+           AND (entry->>'at')::timestamptz > $4::timestamptz
+       )::int AS cancelled`,
+    [organizationId, productId, countedAt.toISOString(), readAt.toISOString()],
+  );
+  return row.returned - row.sold - row.cancelled;
 }
 
 /** Units still open on shortages recorded after `at`. */
@@ -184,6 +294,8 @@ export async function takeSaleStock(
  * stockDeducted existed took their full quantity.
  *
  * `returnedAt` works like `soldAt` in takeSaleStock.
+ *
+ * Returns the units accounted for per product.
  */
 export async function returnSaleStock(
   manager: EntityManager,
@@ -191,15 +303,15 @@ export async function returnSaleStock(
   returned: Array<{ productId?: string | null; quantity?: unknown }>,
   actor?: StockActor | null,
   returnedAt?: Date | null,
-): Promise<number> {
+): Promise<Map<string, number>> {
+  const putBack = new Map<string, number>();
   const totals = sumStockByProduct(returned.filter(isCatalogLine));
-  if (totals.size === 0) return 0;
+  if (totals.size === 0) return putBack;
   const sold = await manager.find(OrderItemEntity, {
     where: { orderId: order.id },
     select: { id: true, productId: true, stockDeducted: true },
   });
 
-  let restored = 0;
   for (const productId of [...totals.keys()].sort()) {
     const quantity = totals.get(productId) || 0;
     if (quantity <= 0) continue;
@@ -213,35 +325,41 @@ export async function returnSaleStock(
     );
     if (!shortage && !tookStock) continue;
 
-    const count = await countTakenAfter(
+    const laterCount = await countTakenAfter(
       manager,
       order.organizationId,
       productId,
       returnedAt,
     );
-    if (count?.status === 'APPLIED') {
+    if (laterCount?.status === 'APPLIED') {
       // These units were on the shelf when it was counted.
-      count.systemQuantity += quantity;
-      await manager.save(count);
+      laterCount.systemQuantity += quantity;
+      await manager.save(laterCount);
       continue;
     }
 
     const cancelled = Math.min(quantity, shortage?.openQuantity ?? 0);
+    const count =
+      laterCount ??
+      (await waitingCount(manager, order.organizationId, productId));
     if (count) {
-      // Applying the count takes off units short since it was taken. Those
-      // cancelled here are no longer part of that.
-      const [recorded] = shortage
-        ? await manager.query(
-            `SELECT "createdAt" > $2::timestamptz AS "afterCount"
-             FROM inventory_shortages WHERE id = $1`,
-            [shortage.id, count.countedAt.toISOString()],
-          )
-        : [];
-      count.systemQuantity += recorded?.afterCount
-        ? quantity
-        : quantity - cancelled;
+      // Goods back before the count were on the shelf it saw.
+      if (laterCount) count.systemQuantity += quantity;
+      if (shortage && cancelled > 0) {
+        const [recorded] = await manager.query<Array<{ afterCount: boolean }>>(
+          `SELECT "createdAt" > $2::timestamptz AS "afterCount"
+           FROM inventory_shortages WHERE id = $1`,
+          [shortage.id, count.countedAt.toISOString()],
+        );
+        // The shelf was already missing units that were short before the
+        // count. Cancelling them adds nothing to stock, so the count has to
+        // make up for it. Units short after it come off when it is applied,
+        // and cancelling those is enough.
+        if (!recorded.afterCount) count.systemQuantity -= cancelled;
+      }
       await manager.save(count);
     }
+    putBack.set(productId, quantity);
     if (shortage && cancelled > 0) {
       shortage.openQuantity -= cancelled;
       if (shortage.openQuantity === 0) {
@@ -250,15 +368,18 @@ export async function returnSaleStock(
       }
       shortage.activity = [
         ...shortage.activity,
-        shortageActivity(
-          actor,
-          `Sale voided or exchanged: ${cancelled} short units cancelled`,
-        ),
+        {
+          ...shortageActivity(
+            actor,
+            `Sale voided or exchanged: ${cancelled} short units cancelled`,
+          ),
+          cancelledUnits: cancelled,
+        },
       ];
       await manager.save(shortage);
     }
     if (quantity > cancelled) {
-      restored += await adjustTrackedStock(
+      await adjustTrackedStock(
         manager,
         productId,
         quantity - cancelled,
@@ -266,7 +387,107 @@ export async function returnSaleStock(
       );
     }
   }
-  return restored;
+  return putBack;
+}
+
+/**
+ * Takes units a sale got back through an exchange from stock again, because
+ * that exchange was voided and the customer has them after all. It mirrors
+ * returnSaleStock: nothing moves for a product the sale took no stock of.
+ * Units that are no longer there are short on the sale from now on, so they
+ * also come off a count of the product that is still waiting.
+ */
+export async function retakeSaleStock(
+  manager: EntityManager,
+  order: OrderEntity,
+  lines: Array<{ productId?: string | null; quantity?: unknown }>,
+  actor?: StockActor | null,
+) {
+  const totals = sumStockByProduct(lines.filter(isCatalogLine));
+  if (totals.size === 0) return;
+  const { organizationId } = order;
+  const sold = await manager.find(OrderItemEntity, {
+    where: { orderId: order.id },
+    select: { id: true, productId: true, quantity: true, stockDeducted: true },
+  });
+
+  for (const productId of [...totals.keys()].sort()) {
+    const quantity = totals.get(productId) || 0;
+    const product = await lockProduct(manager, productId, organizationId);
+    if (quantity <= 0 || !product || product.infiniteStock) continue;
+    const row = await manager.findOne(InventoryShortage, {
+      where: { orderId: order.id, productId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    const soldLines = sold.filter((line) => line.productId === productId);
+    if (!row && soldLines.every((line) => line.stockDeducted === 0)) continue;
+
+    const { available, deducted, shortage } = splitSaleQuantity(
+      product.stockQuantity,
+      quantity,
+    );
+    await adjustTrackedStock(manager, productId, -deducted, organizationId);
+    if (shortage === 0) continue;
+
+    const entry = {
+      ...shortageActivity(
+        actor,
+        `Exchange voided: ${shortage} units short again`,
+      ),
+      cancelledUnits: -shortage,
+    };
+    if (!row) {
+      const quantitySold = sumStockByProduct(soldLines).get(productId) ?? 0;
+      const terminal = await manager.findOne(TerminalEntity, {
+        where: { id: order.terminalId },
+        select: { id: true, name: true, location: true },
+      });
+      await manager.insert(InventoryShortage, {
+        organizationId,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        productId,
+        productName: product.name,
+        sku: product.sku ?? null,
+        barcode: product.barcode ?? null,
+        terminalName: terminal?.name ?? null,
+        location: terminal?.location ?? null,
+        cashierId: order.cashierId ?? null,
+        cashierName: order.cashierName ?? null,
+        soldAt: order.completedAt ?? order.createdAt,
+        quantitySold,
+        stockBefore: available,
+        quantityDeducted: quantitySold - shortage,
+        shortageQuantity: shortage,
+        openQuantity: shortage,
+        activity: [entry],
+        createdAt: () => 'clock_timestamp()',
+      });
+      continue;
+    }
+
+    const count = await waitingCount(manager, organizationId, productId);
+    if (count) {
+      const [recorded] = await manager.query<Array<{ afterCount: boolean }>>(
+        `SELECT "createdAt" > $2::timestamptz AS "afterCount"
+         FROM inventory_shortages WHERE id = $1`,
+        [row.id, count.countedAt.toISOString()],
+      );
+      // Applying a count takes off units short since it was made. This row
+      // is older than the count, so its new units have to be added here.
+      if (!recorded.afterCount) {
+        count.systemQuantity += shortage;
+        await manager.save(count);
+      }
+    }
+    row.openQuantity += shortage;
+    row.shortageQuantity = Math.max(row.shortageQuantity, row.openQuantity);
+    row.quantityDeducted = row.quantitySold - row.shortageQuantity;
+    row.status = 'PENDING';
+    row.resolution = null;
+    row.activity = [...row.activity, entry];
+    await manager.save(row);
+  }
 }
 
 /**

@@ -86,6 +86,11 @@ export class ResolveShortageDto extends ShortageActionDto {
   @Min(0)
   systemQuantity?: number;
 
+  /** The time the server sent with that stock number. */
+  @IsISO8601()
+  @IsOptional()
+  stockReadAt?: string;
+
   /** How long ago that stock was read, so no clocks have to agree. */
   @IsInt()
   @Min(0)

@@ -35,13 +35,14 @@ import {
 } from "@/lib/toast-utils";
 import { Plus, Trash2, CreditCard, QrCode, Search, Eye, EyeOff, Ban, Delete, ArrowLeftRight, Star, UserPlus, X } from "lucide-react";
 import { useProducts, useTodaysOrders } from "@/hooks/useDatabase";
-import { LocalProduct, db, dbHelpers, ROUND_UP_AMOUNT_DUE_CHANGE_EVENT } from "@/lib/db";
+import { LocalProduct, dbHelpers, ROUND_UP_AMOUNT_DUE_CHANGE_EVENT } from "@/lib/db";
 import { syncService, apiClient } from "@/lib/api-client";
+import { newOrderNumber } from "@/lib/receipt-lookup";
 import { readStoredUser } from "@/lib/session-cashiers";
 import { useCart, OrderItem } from "@/contexts/cart-context";
 import { useRouter } from "next/navigation";
 import { v4 as uuidv4 } from "uuid";
-import { OrderStatus, PaymentMethod, PaymentStatus, ProductStatus } from "@pos/shared-types";
+import { OrderStatus, PaymentMethod, PaymentStatus, ProductStatus, type ExchangeOrderDto } from "@pos/shared-types";
 import { settleAmountDue, calculateEffectivePrice, calculatePriceBreakdown, calculateTotalSoldItemCount, formatPriceBreakdownLabel, formatStockQuantity, hasAvailableStock, pieceSurcharge, stockSortValue, withPieceSurcharge } from "@pos/shared-utils";
 import { Receipt } from "@/components/receipt";
 import { ProductSearchDialog } from "@/components/product-search-dialog";
@@ -64,6 +65,55 @@ async function signedInCashier() {
   }
   if (!user?.id) return null;
   return user;
+}
+
+/**
+ * What follows a saved sale: the customer's points on this register, telling
+ * the server about an exchange, and the upload. The sale is complete without
+ * any of it, so a failure is only logged.
+ */
+async function finishSale(sale: {
+  posLocalId: string;
+  total: number;
+  exchange:
+    | (Omit<ExchangeOrderDto, "newOrderPosLocalId"> & {
+        originalServerId: string;
+      })
+    | null;
+  customer: { id: string; totalPoints: number } | null;
+}) {
+  if (sale.customer) {
+    try {
+      const cached = await dbHelpers.getCachedCustomerById(sale.customer.id);
+      if (cached) {
+        await dbHelpers.cacheCustomer({
+          ...cached,
+          totalPoints: sale.customer.totalPoints,
+          totalSpent: Number(cached.totalSpent) + sale.total,
+        });
+      }
+    } catch (error) {
+      console.warn("Could not update the customer's points here:", error);
+    }
+  }
+
+  // If the original order was already synced to the server, notify the server
+  if (sale.exchange && apiClient.isOnline() && apiClient.getAccessToken()) {
+    const { originalServerId, ...exchange } = sale.exchange;
+    try {
+      await apiClient.exchangeOrder(originalServerId, {
+        newOrderPosLocalId: sale.posLocalId,
+        ...exchange,
+      });
+      console.log(`✓ Server notified of exchange for order ${originalServerId}`);
+    } catch (error) {
+      // The upload below reports the exchange too.
+      console.warn("Could not notify server of exchange (will retry via sync):", error);
+    }
+  }
+
+  // Upload this sale now. A missing session used to leave it pending until the next login.
+  void syncService.performSync();
 }
 
 export default function Page() {
@@ -91,6 +141,7 @@ export default function Page() {
   } = useCart();
 
   const [isProcessing, setIsProcessing] = useState(false);
+  const checkoutRunning = useRef(false);
   const [showCashDialog, setShowCashDialog] = useState(false);
   const [showPaymentDialog, setShowPaymentDialog] = useState(false);
   const [showProductSearch, setShowProductSearch] = useState(false);
@@ -597,8 +648,9 @@ export default function Page() {
     if (!trimmed) return;
 
     // Receipt barcodes encode the transaction number so a scan can open
-    // exchange or reprint instead of looking up a product.
-    if (/^ORD-\d+$/i.test(trimmed)) {
+    // exchange or reprint instead of looking up a product. Reprints of older
+    // sales from the Inventory app carry a 14-character number.
+    if (/^ORD-(\d+|[0-9A-Z]{14})$/i.test(trimmed)) {
       setBarcodeInput("");
       barcodeInputRef.current?.blur();
       router.push(`/scan?code=${encodeURIComponent(trimmed)}`);
@@ -901,7 +953,9 @@ export default function Page() {
   // Process checkout
   const handleCheckout = async (paymentMethod: PaymentMethod) => {
     if (orderItems.length === 0) return;
-    if (isProcessing) return;
+    // The ref is set at once. A second tap can arrive before the state is.
+    if (checkoutRunning.current) return;
+    checkoutRunning.current = true;
 
     setIsProcessing(true);
     setSelectedPaymentMethod(paymentMethod);
@@ -924,7 +978,7 @@ export default function Page() {
 
       const isExchange = exchangeCredit > 0 && exchangeRef;
       const orderPosLocalId = uuidv4();
-      const orderNumber = `ORD-${Date.now()}`;
+      const orderNumber = newOrderNumber();
       const now = new Date();
 
       // Prepare order items with tiered pricing. Extra cents from rounding
@@ -963,101 +1017,79 @@ export default function Page() {
       // Points earned on net amount paid
       const pointsEarnedNow = pointsToEarn;
 
-      // Create order in IndexedDB
-      const orderId = await db.orders.add({
-        posLocalId: orderPosLocalId,
-        orderNumber,
-        terminalId,
-        cashierId: user.id,
-        cashierName: user.name || undefined,
-        customerName: loyaltyCustomer ? loyaltyCustomer.name : customerName.trim() || undefined,
-        customerAddress: customerAddress.trim() || undefined,
-        items,
-        subtotal,
-        taxAmount: tax,
-        discountAmount: creditApplied + pointsRedeemedNow,
-        totalAmount: finalTotal,
-        status: isExchange ? OrderStatus.EXCHANGE : OrderStatus.COMPLETED,
-        completedAt: now,
-        syncStatus: "pending",
-        localCreatedAt: now,
-        localUpdatedAt: now,
-        // Exchange-specific fields
-        ...(isExchange && {
-          exchangeRef: exchangeRef!,
-          originalServerId: originalOrderServerId ?? undefined,
-          originalPosLocalId: originalPosLocalId ?? undefined,
-          returnedItems: exchangedItems.map((item) => ({
-            productId: item.productId,
-            name: item.name,
-            sku: item.sku,
-            quantity: item.quantity,
-            unitPrice: item.unitPrice,
-            total: item.total,
-          })),
-        }),
-        // Loyalty points fields
-        ...(loyaltyCustomer && {
-          customerId: loyaltyCustomer.id,
-          pointsRedeemed: pointsRedeemedNow > 0 ? pointsRedeemedNow : undefined,
-          pointsEarned: pointsEarnedNow > 0 ? pointsEarnedNow : undefined,
-        }),
-      });
-
-      // Create payment in IndexedDB (amount = what the customer actually paid)
+      // Save the order and its payment in IndexedDB (payment amount = what the
+      // customer actually paid)
       const paymentPosLocalId = uuidv4();
       const paymentNumber = `PAY-${Date.now()}`;
-      await db.payments.add({
-        posLocalId: paymentPosLocalId,
-        paymentNumber,
-        orderId: orderPosLocalId,
-        terminalId,
-        method: paymentMethod,
-        amount: finalTotal,
-        status: PaymentStatus.COMPLETED,
-        reference: referenceNumber.trim() || undefined,
-        processedAt: now,
-        syncStatus: "pending",
-        localCreatedAt: now,
-        localUpdatedAt: now,
-      });
+      await dbHelpers.saveSale(
+        {
+          posLocalId: orderPosLocalId,
+          orderNumber,
+          terminalId,
+          cashierId: user.id,
+          cashierName: user.name || undefined,
+          customerName: loyaltyCustomer ? loyaltyCustomer.name : customerName.trim() || undefined,
+          customerAddress: customerAddress.trim() || undefined,
+          items,
+          subtotal,
+          taxAmount: tax,
+          discountAmount: creditApplied + pointsRedeemedNow,
+          totalAmount: finalTotal,
+          status: isExchange ? OrderStatus.EXCHANGE : OrderStatus.COMPLETED,
+          completedAt: now,
+          syncStatus: "pending",
+          localCreatedAt: now,
+          localUpdatedAt: now,
+          // Exchange-specific fields
+          ...(isExchange && {
+            exchangeRef: exchangeRef!,
+            originalServerId: originalOrderServerId ?? undefined,
+            originalPosLocalId: originalPosLocalId ?? undefined,
+            returnedItems: exchangedItems.map((item) => ({
+              productId: item.productId,
+              name: item.name,
+              sku: item.sku,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              total: item.total,
+            })),
+          }),
+          // Loyalty points fields
+          ...(loyaltyCustomer && {
+            customerId: loyaltyCustomer.id,
+            pointsRedeemed: pointsRedeemedNow > 0 ? pointsRedeemedNow : undefined,
+            pointsEarned: pointsEarnedNow > 0 ? pointsEarnedNow : undefined,
+          }),
+        },
+        {
+          posLocalId: paymentPosLocalId,
+          paymentNumber,
+          orderId: orderPosLocalId,
+          terminalId,
+          method: paymentMethod,
+          amount: finalTotal,
+          status: PaymentStatus.COMPLETED,
+          reference: referenceNumber.trim() || undefined,
+          processedAt: now,
+          syncStatus: "pending",
+          localCreatedAt: now,
+          localUpdatedAt: now,
+        },
+      );
+
+      // The sale is saved, so the cart is cleared before anything else can
+      // fail. A cart left full would be rung up a second time.
+      clearCart();
+      clearExchange();
+      clearLoyaltyCustomer();
+      setShowCashDialog(false);
+      setShowPaymentDialog(false);
+      setCashReceived("");
+      setCustomerName("");
+      setCustomerAddress("");
+      setReferenceNumber("");
 
       console.log(`Order created: ${orderNumber}, Payment: ${paymentMethod}${isExchange ? ` [EXCHANGE of ${exchangeRef}]` : ""}`);
-
-      // If the original order was already synced to the server, notify the server
-      if (isExchange && originalOrderServerId && apiClient.isOnline() && apiClient.getAccessToken()) {
-        try {
-          await apiClient.exchangeOrder(originalOrderServerId, {
-            newOrderPosLocalId: orderPosLocalId,
-            returnedItems: exchangedItems,
-            creditAmount: creditApplied,
-            exchangedAt: now,
-          });
-          console.log(`✓ Server notified of exchange for order ${originalOrderServerId}`);
-        } catch (err) {
-          // Non-blocking — the new exchange transaction will still sync normally
-          console.warn("Could not notify server of exchange (will retry via sync):", err);
-        }
-      }
-
-      // Upload this sale now. A missing session used to leave it pending until the next login.
-      void syncService.performSync();
-
-      // Get terminal and user info
-      const terminal = await dbHelpers.getTerminalId();
-
-      // Update local customer cache with new points balance
-      if (loyaltyCustomer) {
-        const newPoints = loyaltyCustomer.totalPoints - pointsRedeemedNow + pointsEarnedNow;
-        const cached = await dbHelpers.getCachedCustomerById(loyaltyCustomer.id);
-        if (cached) {
-          await dbHelpers.cacheCustomer({
-            ...cached,
-            totalPoints: newPoints,
-            totalSpent: Number(cached.totalSpent) + finalTotal,
-          });
-        }
-      }
 
       // Store receipt data
       setLastReceipt({
@@ -1083,7 +1115,7 @@ export default function Page() {
         cashReceived: paymentMethod === PaymentMethod.CASH ? cashAmount : undefined,
         change: paymentMethod === PaymentMethod.CASH && change > 0 ? change : undefined,
         cashierName: user.name || "Staff",
-        terminalName: terminal || "TERMINAL-001",
+        terminalName: terminalId,
         dateTime: now,
         exchangeRef: isExchange ? exchangeRef : undefined,
         pointsRedeemed: pointsRedeemedNow > 0 ? pointsRedeemedNow : undefined,
@@ -1091,16 +1123,26 @@ export default function Page() {
         loyaltyCustomerName: loyaltyCustomer?.name,
       });
 
-      // Clear cart and any active exchange after successful order
-      clearCart();
-      clearExchange();
-      clearLoyaltyCustomer();
-      setShowCashDialog(false);
-      setShowPaymentDialog(false);
-      setCashReceived("");
-      setCustomerName("");
-      setCustomerAddress("");
-      setReferenceNumber("");
+      void finishSale({
+        posLocalId: orderPosLocalId,
+        total: finalTotal,
+        exchange:
+          isExchange && originalOrderServerId
+            ? {
+                originalServerId: originalOrderServerId,
+                returnedItems: exchangedItems,
+                creditAmount: creditApplied,
+                exchangedAt: now,
+              }
+            : null,
+        customer: loyaltyCustomer
+          ? {
+              id: loyaltyCustomer.id,
+              totalPoints:
+                loyaltyCustomer.totalPoints - pointsRedeemedNow + pointsEarnedNow,
+            }
+          : null,
+      });
 
       // Show receipt dialog
       setShowReceiptDialog(true);
@@ -1118,9 +1160,10 @@ export default function Page() {
     } catch (error) {
       console.error("Checkout failed:", error);
       showErrorToast("Checkout Failed", {
-        description: "Failed to process order. Please try again.",
+        description: "The sale was not saved. Please try again.",
       });
     } finally {
+      checkoutRunning.current = false;
       setIsProcessing(false);
     }
   };

@@ -1,6 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryRunner, FindOptionsWhere } from 'typeorm';
+import {
+  Repository,
+  DataSource,
+  EntityManager,
+  QueryRunner,
+  FindOptionsWhere,
+  Not,
+} from 'typeorm';
 import {
   SyncRequestDto,
   SyncResponseDto,
@@ -27,7 +34,10 @@ import {
   PointTransactionType,
 } from '../entities/customer-point-transaction.entity';
 import { OrganizationEntity } from '../entities/organization.entity';
-import { capReturnedLines } from '../common/stock-quantity';
+import {
+  capReturnedLines,
+  quantitiesStillSold,
+} from '../common/stock-quantity';
 import {
   lockProducts,
   returnSaleStock,
@@ -63,6 +73,10 @@ export function registerClockOffset(
 ): number | null {
   const sent = sentAt ? new Date(sentAt).getTime() : NaN;
   return Number.isNaN(sent) ? null : receivedAt.getTime() - sent;
+}
+
+function countUnits(lines: Array<{ quantity: number }>) {
+  return lines.reduce((sum, line) => sum + line.quantity, 0);
 }
 
 /** When a sale happened by the server's clock, or null when unknown. */
@@ -294,8 +308,11 @@ export class SyncService {
             ? suppliedName
             : undefined);
 
-        // Generate order number
-        const orderNumber = await this.generateOrderNumber();
+        const orderNumber = await this.chooseOrderNumber(
+          queryRunner.manager,
+          orderDto,
+          user?.organizationId,
+        );
 
         // Resolve customer if provided (exchange orders never earn/redeem points)
         const isExchangeOrder = !!orderDto.exchangeRef;
@@ -345,8 +362,8 @@ export class SyncService {
 
         // Resolve the original sale before inserting the exchange order so we
         // can store the server-side orderNumber as exchangeRef (Inventory
-        // links original ↔ exchange by that number). POS-local order numbers
-        // are never persisted on the server.
+        // links original ↔ exchange by that number). It differs from the
+        // printed number on sales uploaded before registers sent theirs.
         const originalOrder = isExchangeOrder
           ? await this.findOriginalExchangeOrder(
               queryRunner,
@@ -389,6 +406,7 @@ export class SyncService {
           totalAmount: amountPaid,
           status: isExchangeOrder ? OrderStatus.EXCHANGE : OrderStatus.SYNCED,
           completedAt,
+          soldAt: happenedAt,
           syncedAt: new Date(),
           customerName: orderDto.customerName,
           customerAddress: orderDto.customerAddress,
@@ -411,7 +429,8 @@ export class SyncService {
         // directly (e.g. offline, or the original order wasn't synced yet).
         // exchangeShouldRestoreStock prevents a second restore when the
         // direct exchange call already put the units back, or when a void
-        // already put the whole sale back.
+        // already put the whole sale back. A second exchange of the same
+        // sale puts back only what the first one left out.
         if (isExchangeOrder) {
           // Lock the original sale so a direct exchange call and this sync
           // fallback cannot both put the returned units back.
@@ -430,21 +449,63 @@ export class SyncService {
             ),
             user?.organizationId,
           );
-          if (lockedOriginal && exchangeShouldRestoreStock(lockedOriginal)) {
-            lockedOriginal.exchangedAt = completedAt;
-            lockedOriginal.returnedItems =
-              stampedReturns.length > 0
-                ? stampedReturns
-                : lockedOriginal.returnedItems;
+          const isOnlyExchange =
+            !lockedOriginal?.exchangedAt ||
+            !(await queryRunner.manager.exists(OrderEntity, {
+              where: {
+                organizationId: lockedOriginal.organizationId,
+                exchangeRef: lockedOriginal.orderNumber,
+                id: Not(savedOrder.id),
+              },
+            }));
+          if (
+            lockedOriginal &&
+            exchangeShouldRestoreStock(lockedOriginal, {
+              posLocalId: orderDto.posLocalId,
+              isOnlyExchange,
+            })
+          ) {
+            const earlierReturns = lockedOriginal.exchangedAt
+              ? (lockedOriginal.returnedItems ?? [])
+              : [];
+            const goingBack = capReturnedLines(
+              quantitiesStillSold(saleLines, earlierReturns),
+              stampedReturns,
+            ).map((item) => ({
+              ...item,
+              exchangePosLocalId: orderDto.posLocalId,
+            }));
+            if (lockedOriginal.exchangedAt) {
+              this.logger.warn(
+                `Order ${lockedOriginal.orderNumber} was exchanged again by ${orderNumber}. ${countUnits(goingBack)} of ${countUnits(stampedReturns)} returned units were still out and went back to stock.`,
+              );
+            }
+            lockedOriginal.exchangedAt ??= completedAt;
+            if (goingBack.length > 0) {
+              lockedOriginal.returnedItems = [...earlierReturns, ...goingBack];
+            }
             await queryRunner.manager.save(OrderEntity, lockedOriginal);
 
-            await returnSaleStock(
+            const putBack = await returnSaleStock(
               queryRunner.manager,
               lockedOriginal,
-              stampedReturns,
+              goingBack,
               { id: user?.id, name: cashierName ?? user?.name },
               happenedAt,
             );
+            savedOrder.returnedItems = stampedReturns.map((item) => {
+              const restocked = Math.min(
+                item.quantity,
+                putBack.get(item.productId) ?? 0,
+              );
+              if (restocked === 0) return item;
+              putBack.set(
+                item.productId,
+                putBack.get(item.productId)! - restocked,
+              );
+              return { ...item, restocked };
+            });
+            await queryRunner.manager.save(OrderEntity, savedOrder);
           } else if (lockedOriginal?.status === OrderStatus.VOID) {
             this.logger.warn(
               `Skipping return stock for exchange ${orderDto.posLocalId}: order ${lockedOriginal.orderNumber} is already voided.`,
@@ -1090,6 +1151,34 @@ export class SyncService {
     }
   }
 
+  /**
+   * The number printed on the receipt, so every register can find the sale
+   * by it. Registers that have not updated yet do not send one.
+   */
+  private async chooseOrderNumber(
+    manager: EntityManager,
+    orderDto: CreateOrderDto,
+    organizationId?: string,
+  ): Promise<string> {
+    const printed: unknown = orderDto.orderNumber;
+    if (typeof printed !== 'string' || !/^ORD-\d{13,20}$/.test(printed)) {
+      return this.generateOrderNumber();
+    }
+    const taken = await manager.exists(OrderEntity, {
+      where: {
+        organizationId,
+        orderNumber: printed,
+        posLocalId: Not(orderDto.posLocalId),
+      },
+    });
+    if (!taken) return printed;
+    const orderNumber = this.generateOrderNumber();
+    this.logger.warn(
+      `Receipt number ${printed} already belongs to another sale. Order ${orderDto.posLocalId} is saved as ${orderNumber}.`,
+    );
+    return orderNumber;
+  }
+
   private generateOrderNumber(): string {
     return `ORD-${this.uniqueSuffix()}`;
   }
@@ -1176,10 +1265,9 @@ export class SyncService {
   }
 
   /**
-   * Locate the original sale for an exchange. The POS historically stored
-   * its local display orderNumber as exchangeRef, but the server generates a
-   * new orderNumber on sync — so lookup by orderNumber alone misses. Prefer
-   * the stable posLocalId (and server UUID) instead.
+   * Locate the original sale for an exchange. Its order number can differ
+   * from the one on the register, and two registers can print the same one,
+   * so the stable posLocalId is tried first.
    */
   private async findOriginalExchangeOrder(
     queryRunner: QueryRunner,
@@ -1201,14 +1289,12 @@ export class SyncService {
       }
     }
 
-    if (conditions.length === 0) {
-      return null;
+    for (const condition of conditions) {
+      const original = await queryRunner.manager.findOne(OrderEntity, {
+        where: organizationId ? { ...condition, organizationId } : condition,
+      });
+      if (original) return original;
     }
-
-    const where = organizationId
-      ? conditions.map((c) => ({ ...c, organizationId }))
-      : conditions;
-
-    return queryRunner.manager.findOne(OrderEntity, { where });
+    return null;
   }
 }

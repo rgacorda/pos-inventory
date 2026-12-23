@@ -88,6 +88,13 @@ suite('stock control (e2e)', () => {
       await db.query(`SELECT "stockQuantity" FROM products WHERE id = $1`, [id])
     )[0].stockQuantity;
 
+  /** What a count screen shows, with the time the server read it. */
+  const look = async (
+    id: string,
+  ): Promise<{ stockQuantity: number; readAt: string }> =>
+    (await as('ADMIN').get(`/inventory-variances/stock/${id}`).expect(200))
+      .body;
+
   const shortagesOf = (productId: string): Promise<any[]> =>
     db.query(
       `SELECT * FROM inventory_shortages WHERE "productId" = $1 ORDER BY "createdAt"`,
@@ -203,6 +210,7 @@ suite('stock control (e2e)', () => {
       ALTER TABLE inventory_deliveries DROP COLUMN "clientRequestId";
       ALTER TABLE inventory_returns DROP COLUMN "clientRequestId";
       ALTER TABLE inventory_variance_counts DROP COLUMN "countedAt";
+      ALTER TABLE orders DROP COLUMN "soldAt";
       DELETE FROM migrations;
     `);
     await addProduct(-3, { id: legacyId });
@@ -429,6 +437,513 @@ suite('stock control (e2e)', () => {
       expect(await stockOf(other)).toBe(4);
     });
 
+    const exchangeOf = (
+      original: { posLocalId: string },
+      returned: Array<[string, number]>,
+      extra: object = {},
+    ) =>
+      sale([], {
+        exchangeRef: original.posLocalId,
+        originalPosLocalId: original.posLocalId,
+        returnedItems: returned.map(([productId, quantity]) => ({
+          productId,
+          quantity,
+        })),
+        ...extra,
+      });
+
+    it('puts back what a second exchange returns, but no unit twice', async () => {
+      const [a, b] = [await addProduct(5), await addProduct(5)];
+      const original = sale([
+        [a, 2],
+        [b, 2],
+      ]);
+      const [{ serverId }] = await sync(original);
+      await sync(exchangeOf(original, [[a, 1]]));
+      // Another register returns the same unit again, and one more product.
+      const second = exchangeOf(original, [
+        [a, 2],
+        [b, 1],
+      ]);
+      expect((await sync(second))[0].status).toBe('SUCCESS');
+      expect([await stockOf(a), await stockOf(b)]).toEqual([5, 4]);
+      await sync(second);
+      expect((await sync(exchangeOf(original, [[a, 1]])))[0].status).toBe(
+        'SUCCESS',
+      );
+      expect([await stockOf(a), await stockOf(b)]).toEqual([5, 4]);
+      const exchanges = await db.query(
+        `SELECT id FROM orders WHERE "exchangeRef" = (SELECT "orderNumber" FROM orders WHERE id = $1)`,
+        [serverId],
+      );
+      expect(exchanges).toHaveLength(3);
+      for (const { id } of [...exchanges, { id: serverId }]) {
+        await as('ADMIN').post(`/orders/${id}/void`).expect(201);
+      }
+      expect([await stockOf(a), await stockOf(b)]).toEqual([5, 5]);
+    });
+
+    it.each([true, false])(
+      'puts units back once when an exchange is reported directly and then uploaded (named: %s)',
+      async (named) => {
+        const id = await addProduct(10);
+        const original = sale([[id, 5]]);
+        const [{ serverId }] = await sync(original);
+        const exchange = exchangeOf(original, [[id, 2]]);
+        await as('CASHIER')
+          .post(`/orders/${serverId}/exchange`, {
+            newOrderPosLocalId: exchange.posLocalId,
+            creditAmount: 30,
+            returnedItems: [
+              {
+                productId: id,
+                name: 'X',
+                quantity: 2,
+                unitPrice: 15,
+                total: 30,
+              },
+            ],
+          })
+          .expect(201);
+        if (!named) {
+          // As saved by the version before returns named their exchange.
+          await db.query(
+            `UPDATE orders SET "returnedItems" = jsonb_build_array(("returnedItems"->0) - 'exchangePosLocalId') WHERE id = $1`,
+            [serverId],
+          );
+        }
+        await sync(exchange);
+        expect(await stockOf(id)).toBe(7);
+        await sync(exchangeOf(original, [[id, 1]]));
+        expect(await stockOf(id)).toBe(8);
+      },
+    );
+
+    describe('voiding an exchange', () => {
+      const orderRow = async (posLocalId: string): Promise<any> =>
+        (
+          await db.query(`SELECT * FROM orders WHERE "posLocalId" = $1`, [
+            posLocalId,
+          ])
+        )[0];
+      const open = async (id: string) =>
+        (await shortagesOf(id)).reduce(
+          (sum: number, row) => sum + row.openQuantity,
+          0,
+        );
+      const voidOrder = (id: string) =>
+        as('ADMIN').post(`/orders/${id}/void`).expect(201);
+
+      /** Sells units of `a`, then exchanges `back` of them for units of `b`. */
+      async function exchanged(
+        a: string,
+        units: number,
+        back: number,
+        b: Array<[string, number]> = [],
+      ) {
+        const original = sale([[a, units]]);
+        const [{ serverId: originalId }] = await sync(original);
+        const exchange = {
+          ...exchangeOf(original, [[a, back]]),
+          items: sale(b).items,
+        };
+        const [{ serverId: exchangeId }] = await sync(exchange);
+        return { original, originalId, exchange, exchangeId };
+      }
+
+      it('reopens the original sale, which can then be exchanged again', async () => {
+        const [a, b] = [await addProduct(10), await addProduct(10)];
+        const { original, originalId, exchange, exchangeId } = await exchanged(
+          a,
+          2,
+          2,
+          [[b, 1]],
+        );
+        expect([await stockOf(a), await stockOf(b)]).toEqual([10, 9]);
+
+        await voidOrder(exchangeId);
+        expect([await stockOf(a), await stockOf(b)]).toEqual([8, 10]);
+        const reopened = await orderRow(original.posLocalId);
+        expect(reopened).toMatchObject({
+          status: 'SYNCED',
+          exchangedAt: null,
+          returnedItems: null,
+        });
+        const { body: found } = await as('CASHIER')
+          .get('/orders/lookup')
+          .query({ orderNumber: reopened.orderNumber })
+          .expect(200);
+        expect(found).toMatchObject({
+          exchangedAt: null,
+          exchangeChildOrderNumber: null,
+          voidedExchangePosLocalIds: [exchange.posLocalId],
+        });
+        const { body: detail } = await as('ADMIN')
+          .get(`/orders/${originalId}`)
+          .expect(200);
+        expect(detail.exchangeChild).toBeNull();
+
+        const again = exchangeOf(original, [[a, 1]]);
+        expect((await sync(again))[0].status).toBe('SUCCESS');
+        expect(await stockOf(a)).toBe(9);
+        const { body: after } = await as('CASHIER')
+          .get('/orders/lookup')
+          .query({ orderNumber: reopened.orderNumber })
+          .expect(200);
+        expect(after.exchangedAt).toBeTruthy();
+        expect(after.exchangeChildOrderNumber).toBe(
+          (await orderRow(again.posLocalId)).orderNumber,
+        );
+      });
+
+      it('leaves stock and payments settled when the original is voided too', async () => {
+        const [a, b] = [await addProduct(10), await addProduct(10)];
+        const { original, originalId, exchangeId } = await exchanged(a, 3, 1, [
+          [b, 2],
+        ]);
+        await voidOrder(exchangeId);
+        expect([await stockOf(a), await stockOf(b)]).toEqual([7, 10]);
+        await voidOrder(originalId);
+        expect([await stockOf(a), await stockOf(b)]).toEqual([10, 10]);
+        expect((await orderRow(original.posLocalId)).status).toBe('VOID');
+      });
+
+      it('records units that were sold in the meantime as short', async () => {
+        const a = await addProduct(3);
+        const { originalId, exchangeId } = await exchanged(a, 3, 3);
+        expect(await stockOf(a)).toBe(3);
+        await sell([[a, 2]]);
+
+        await voidOrder(exchangeId);
+        expect(await stockOf(a)).toBe(0);
+        const [row] = await shortagesOf(a);
+        expect(row).toMatchObject({
+          orderId: originalId,
+          quantitySold: 3,
+          stockBefore: 1,
+          shortageQuantity: 2,
+          openQuantity: 2,
+          status: 'PENDING',
+          terminalName: 'Counter 1',
+        });
+        await voidOrder(originalId);
+        expect([await stockOf(a), await open(a)]).toEqual([1, 0]);
+      });
+
+      it('opens the shortage of the original sale again', async () => {
+        const a = await addProduct(2);
+        const { exchangeId } = await exchanged(a, 5, 4);
+        expect([await stockOf(a), await open(a)]).toEqual([1, 0]);
+        await voidOrder(exchangeId);
+        expect([await stockOf(a), await open(a)]).toEqual([0, 3]);
+        expect((await shortagesOf(a))[0]).toMatchObject({
+          quantitySold: 5,
+          shortageQuantity: 3,
+          status: 'PENDING',
+          resolution: null,
+        });
+      });
+
+      it.each([true, false])(
+        'keeps a count right that was made before the void (saved before it: %s)',
+        async (savedBefore) => {
+          // The shelf had 5 when the system said 2. All were sold, 4 came back.
+          const a = await addProduct(2);
+          const { originalId, exchangeId } = await exchanged(a, 5, 4);
+          const { stockQuantity, readAt } = await look(a);
+          const saveCount = () =>
+            as('ADMIN')
+              .post('/inventory-variances', {
+                items: [
+                  {
+                    productId: a,
+                    countedQuantity: 4,
+                    systemQuantity: stockQuantity,
+                    stockReadAt: readAt,
+                  },
+                ],
+              })
+              .expect(201);
+          if (savedBefore) await saveCount();
+          await voidOrder(exchangeId);
+          if (!savedBefore) await saveCount();
+          await as('ADMIN')
+            .post('/inventory-variances/apply', { productIds: [a] })
+            .expect(201);
+          expect([await stockOf(a), await open(a)]).toEqual([0, 0]);
+          await voidOrder(originalId);
+          expect(await stockOf(a)).toBe(5);
+        },
+      );
+
+      it('undoes only its own part when a sale was exchanged twice', async () => {
+        const [a, b] = [await addProduct(5), await addProduct(5)];
+        const original = sale([
+          [a, 2],
+          [b, 2],
+        ]);
+        await sync(original);
+        const [{ serverId: first }] = await sync(
+          exchangeOf(original, [[a, 1]]),
+        );
+        const later = exchangeOf(original, [[b, 2]]);
+        const [{ serverId: second }] = await sync(later);
+        expect([await stockOf(a), await stockOf(b)]).toEqual([4, 5]);
+
+        await voidOrder(first);
+        expect([await stockOf(a), await stockOf(b)]).toEqual([3, 5]);
+        const between = await orderRow(original.posLocalId);
+        expect(between.exchangedAt).toBeTruthy();
+        expect(between.returnedItems).toMatchObject([
+          { productId: b, exchangePosLocalId: later.posLocalId },
+        ]);
+        await voidOrder(second);
+        expect([await stockOf(a), await stockOf(b)]).toEqual([3, 3]);
+        expect((await orderRow(original.posLocalId)).exchangedAt).toBeNull();
+      });
+
+      it('comes before voiding the original, which would refund it twice', async () => {
+        const [a, b] = [await addProduct(10), await addProduct(10)];
+        const { originalId, exchangeId } = await exchanged(a, 2, 2, [[b, 1]]);
+        const { orderNumber } = (
+          await db.query(`SELECT "orderNumber" FROM orders WHERE id = $1`, [
+            exchangeId,
+          ])
+        )[0];
+        const { body } = await as('ADMIN')
+          .post(`/orders/${originalId}/void`)
+          .expect(400);
+        expect(body.message).toContain(orderNumber);
+        expect([await stockOf(a), await stockOf(b)]).toEqual([10, 9]);
+        await voidOrder(exchangeId);
+        await voidOrder(originalId);
+        expect([await stockOf(a), await stockOf(b)]).toEqual([10, 10]);
+      });
+
+      it('leaves an original that was voided before alone', async () => {
+        const [a, b] = [await addProduct(10), await addProduct(10)];
+        const original = sale([[a, 2]]);
+        const [{ serverId: originalId }] = await sync(original);
+        await voidOrder(originalId);
+        // The register was offline and exchanged it in the meantime.
+        const [{ serverId: exchangeId }] = await sync({
+          ...exchangeOf(original, [[a, 1]]),
+          items: sale([[b, 1]]).items,
+        });
+        await voidOrder(exchangeId);
+        expect([await stockOf(a), await stockOf(b)]).toEqual([10, 10]);
+        expect((await orderRow(original.posLocalId)).status).toBe('VOID');
+      });
+
+      it('handles exchanges saved before returns named theirs', async () => {
+        const a = await addProduct(10);
+        const { original, exchangeId } = await exchanged(a, 3, 2);
+        await db.query(
+          `UPDATE orders SET "returnedItems" = jsonb_build_array(("returnedItems"->0) - 'exchangePosLocalId') WHERE "posLocalId" = $1`,
+          [original.posLocalId],
+        );
+        await voidOrder(exchangeId);
+        expect(await stockOf(a)).toBe(7);
+        expect((await orderRow(original.posLocalId)).exchangedAt).toBeNull();
+      });
+
+      it('ignores a late report of the voided exchange', async () => {
+        const a = await addProduct(10);
+        const { original, originalId, exchange, exchangeId } = await exchanged(
+          a,
+          3,
+          2,
+        );
+        await voidOrder(exchangeId);
+        await as('CASHIER')
+          .post(`/orders/${originalId}/exchange`, {
+            newOrderPosLocalId: exchange.posLocalId,
+            creditAmount: 30,
+            returnedItems: [
+              {
+                productId: a,
+                name: 'X',
+                quantity: 2,
+                unitPrice: 15,
+                total: 30,
+              },
+            ],
+          })
+          .expect(400);
+        expect((await sync(exchange))[0].status).toBe('DUPLICATE');
+        expect(await stockOf(a)).toBe(7);
+        expect((await orderRow(original.posLocalId)).exchangedAt).toBeNull();
+      });
+
+      it('moves nothing for a product that is unlimited', async () => {
+        const a = await addProduct(0, { infinite: true });
+        const { original, exchangeId } = await exchanged(a, 3, 2);
+        await voidOrder(exchangeId);
+        expect([await stockOf(a), await open(a)]).toEqual([0, 0]);
+        expect((await orderRow(original.posLocalId)).exchangedAt).toBeNull();
+      });
+
+      it('stays right when both sales are voided at once, repeatedly', async () => {
+        for (let round = 0; round < 6; round++) {
+          const [a, b] = [await addProduct(10), await addProduct(10)];
+          const { originalId, exchangeId } = await exchanged(a, 3, 2, [[b, 1]]);
+          const results = await Promise.all(
+            [exchangeId, originalId, exchangeId, originalId].map((id) =>
+              as('ADMIN').post(`/orders/${id}/void`),
+            ),
+          );
+          const voided = results.filter(({ status }) => status === 201).length;
+          expect(results.map(({ status }) => status)).not.toContain(500);
+          // The original may have been refused while its exchange stood.
+          if (voided === 1) await voidOrder(originalId);
+          else expect(voided).toBe(2);
+          expect([await stockOf(a), await stockOf(b)]).toEqual([10, 10]);
+        }
+      });
+    });
+
+    describe('receipt numbers', () => {
+      let next = Date.now() * 1000;
+      const printed = () => `ORD-${next++}`;
+      const lookup = (orderNumber: string, extra: object = {}) =>
+        as('CASHIER')
+          .get('/orders/lookup')
+          .query({ orderNumber, ...extra });
+
+      it('finds a sale by the number printed on its receipt', async () => {
+        const id = await addProduct(10);
+        const order = sale([[id, 2]], { orderNumber: printed() });
+        const [{ serverId }] = await sync(order);
+        const { body } = await lookup(order.orderNumber).expect(200);
+        expect(body).toMatchObject({
+          id: serverId,
+          orderNumber: order.orderNumber,
+          posLocalId: order.posLocalId,
+          exchangeChildOrderNumber: null,
+        });
+        expect(body.items).toHaveLength(1);
+      });
+
+      it('shows an exchange made on another register', async () => {
+        const id = await addProduct(10);
+        const order = sale([[id, 2]], { orderNumber: printed() });
+        await sync(order);
+        const exchange = exchangeOf(order, [[id, 1]], {
+          orderNumber: printed(),
+        });
+        await sync(exchange);
+        const { body } = await lookup(order.orderNumber).expect(200);
+        expect(body.exchangedAt).toBeTruthy();
+        expect(body.exchangeChildOrderNumber).toBe(exchange.orderNumber);
+      });
+
+      it('saves both sales when two registers print the same number', async () => {
+        const id = await addProduct(10);
+        const orderNumber = printed();
+        const first = sale([[id, 1]], { orderNumber });
+        const second = sale([[id, 2]], { orderNumber });
+        const saved = await Promise.all([sync(first), sync(second)]);
+        expect(saved.map(([result]) => result.status)).toEqual([
+          'SUCCESS',
+          'SUCCESS',
+        ]);
+        expect(await stockOf(id)).toBe(7);
+        // Each register still finds its own sale, whoever got the number.
+        for (const order of [first, second]) {
+          const { posLocalId } = order;
+          const { body } = await lookup(orderNumber, { posLocalId });
+          expect(body.posLocalId).toBe(posLocalId);
+        }
+        // An exchange belongs to the sale it names, not to the shared number.
+        const exchange = exchangeOf(second, [[id, 2]], {
+          exchangeRef: orderNumber,
+        });
+        await sync(exchange);
+        const { body } = await lookup(orderNumber, {
+          posLocalId: second.posLocalId,
+        });
+        expect(body.exchangedAt).toBeTruthy();
+        expect(await stockOf(id)).toBe(9);
+      });
+
+      it('saves one sale when it is uploaded several times at once', async () => {
+        const id = await addProduct(10);
+        const order = sale([[id, 2]], { orderNumber: printed() });
+        const results = await Promise.all(
+          Array.from({ length: 6 }, () => sync(order)),
+        );
+        expect(new Set(results.map(([result]) => result.serverId)).size).toBe(
+          1,
+        );
+        expect(await stockOf(id)).toBe(8);
+        const { body } = await lookup(order.orderNumber).expect(200);
+        expect(body.posLocalId).toBe(order.posLocalId);
+      });
+
+      it.each([undefined, 'LOCAL', 'ORD-1', "ORD-'; --", 42, null])(
+        'gives the sale a number when the register sends %p',
+        async (orderNumber) => {
+          const id = await addProduct(10);
+          const [result] = await sync(sale([[id, 1]], { orderNumber }));
+          expect(result.status).toBe('SUCCESS');
+          const [row] = await db.query(
+            `SELECT "orderNumber" FROM orders WHERE id = $1`,
+            [result.serverId],
+          );
+          expect(row.orderNumber).toMatch(/^ORD-[0-9A-Z]{14}$/);
+        },
+      );
+
+      it('finds receipts printed before registers sent their number', async () => {
+        const id = await addProduct(10);
+        // The old number was the moment of the sale in milliseconds.
+        const at = Date.now() - 3 * 86_400_000;
+        const order = sale([[id, 1]], {
+          completedAt: new Date(at + 1).toISOString(),
+        });
+        await sync(order);
+        const { body } = await lookup(`ORD-${at}`).expect(200);
+        expect(body.posLocalId).toBe(order.posLocalId);
+        await lookup(`ORD-${at - 60_000}`).expect(404);
+
+        // Two sales that close together cannot be told apart.
+        await sync(
+          sale([[id, 1]], { completedAt: new Date(at + 2).toISOString() }),
+        );
+        await lookup(`ORD-${at}`).expect(404);
+      });
+
+      it('never opens a sale of another store', async () => {
+        const [{ id: otherOrg }] = await db.query(
+          `INSERT INTO organizations (name, slug) VALUES ('Other', $1) RETURNING id`,
+          [randomUUID()],
+        );
+        const at = Date.now() - 5 * 86_400_000;
+        const shared = printed();
+        const theirs = randomUUID();
+        for (const [number, posLocalId, completedAt] of [
+          [shared, theirs, new Date()],
+          ['ORD-THEIRS', randomUUID(), new Date(at)],
+        ]) {
+          await db.query(
+            `INSERT INTO orders ("orderNumber", "posLocalId", "organizationId", subtotal, "taxAmount", "totalAmount", "completedAt")
+             VALUES ($1, $2, $3, 1, 0, 1, $4)`,
+            [number, posLocalId, otherOrg, completedAt],
+          );
+        }
+        await lookup(shared).expect(404);
+        await lookup(shared, { posLocalId: theirs }).expect(404);
+        await lookup(`ORD-${at}`).expect(404);
+
+        // The same number in this store opens this store's sale.
+        const id = await addProduct(10);
+        const order = sale([[id, 1]], { orderNumber: shared });
+        await sync(order);
+        const { body } = await lookup(shared).expect(200);
+        expect(body.posLocalId).toBe(order.posLocalId);
+      });
+    });
+
     it('still returns the full quantity on sales made before this change', async () => {
       const id = await addProduct(10);
       const orderId = await sell([[id, 4]]);
@@ -577,8 +1092,23 @@ suite('stock control (e2e)', () => {
 
       it('takes off units sold short while counting', async () => {
         const { id, resolve } = await short(0, 3);
-        await new Promise((done) => setTimeout(done, 300));
+        const { stockQuantity, readAt } = await look(id);
+        await sell([[id, 2]]);
+        await resolve({
+          countedQuantity: 8,
+          systemQuantity: stockQuantity,
+          stockReadAt: readAt,
+        }).expect(201);
+        expect(await stockOf(id)).toBe(6);
+      });
+
+      it('does the same for a page that only knows how long ago it opened', async () => {
+        const { id, resolve } = await short(0, 3);
+        const pause = () => new Promise((done) => setTimeout(done, 500));
+        await pause();
         const opened = Date.now();
+        // Such a page is only as exact as its request is fast.
+        await pause();
         await sell([[id, 2]]);
         await resolve({
           countedQuantity: 8,
@@ -599,6 +1129,25 @@ suite('stock control (e2e)', () => {
         expect(await stockOf(id)).toBe(8);
         await sell([[id, 1]]);
         expect(await stockOf(id)).toBe(7);
+      });
+
+      it('does not take off an older sale uploaded while counting', async () => {
+        const { id, resolve } = await short(5, 6);
+        await as('ADMIN')
+          .post('/inventory-deliveries', delivery([[id, 20]]))
+          .expect(201);
+        const seen = await look(id);
+        await sync(
+          sale([[id, 2]], {
+            completedAt: new Date(Date.now() - 300_000).toISOString(),
+          }),
+        );
+        await resolve({
+          countedQuantity: 17,
+          systemQuantity: seen.stockQuantity,
+          stockReadAt: seen.readAt,
+        }).expect(201);
+        expect(await stockOf(id)).toBe(17);
       });
 
       it('applies one of two counts sent at once', async () => {
@@ -643,6 +1192,41 @@ suite('stock control (e2e)', () => {
           openQuantity: 3,
         });
       });
+    });
+
+    it('will not dismiss units a waiting count still has to take off', async () => {
+      const id = await addProduct(0);
+      const { stockQuantity, readAt } = await look(id);
+      await as('ADMIN')
+        .post('/inventory-variances', {
+          items: [
+            {
+              productId: id,
+              countedQuantity: 10,
+              systemQuantity: stockQuantity,
+              stockReadAt: readAt,
+            },
+          ],
+        })
+        .expect(201);
+      await sell([[id, 3]]);
+      const [{ id: shortageId }] = await shortagesOf(id);
+      const dismiss = () =>
+        as('ADMIN').post(`/inventory-shortages/${shortageId}/dismiss`);
+
+      const refused = await dismiss().expect(400);
+      expect(refused.body.message).toMatch(/saved count waiting/);
+      expect((await shortagesOf(id))[0]).toMatchObject({
+        status: 'PENDING',
+        openQuantity: 3,
+      });
+
+      await as('ADMIN')
+        .post('/inventory-variances/apply', { productIds: [id] })
+        .expect(201);
+      expect(await stockOf(id)).toBe(7);
+      await dismiss().expect(201);
+      expect(await stockOf(id)).toBe(7);
     });
 
     it('limits who can see and dismiss', async () => {
@@ -787,6 +1371,143 @@ suite('stock control (e2e)', () => {
       expect(await stockOf(id)).toBe(8);
     });
 
+    it.each(['void', 'exchange', 'uploaded exchange'])(
+      'keeps units returned by a %s while a count is waiting',
+      async (kind) => {
+        const id = await addProduct(4);
+        const original = sale([[id, 10]]);
+        const [{ serverId }] = await sync(original);
+        await count(id, 3, 0);
+        if (kind === 'void') {
+          await as('ADMIN').post(`/orders/${serverId}/void`).expect(201);
+        } else if (kind === 'exchange') {
+          await as('CASHIER')
+            .post(`/orders/${serverId}/exchange`, {
+              newOrderPosLocalId: randomUUID(),
+              creditAmount: 150,
+              returnedItems: [
+                {
+                  productId: id,
+                  name: 'X',
+                  quantity: 10,
+                  unitPrice: 15,
+                  total: 150,
+                },
+              ],
+            })
+            .expect(201);
+        } else {
+          await new Promise((done) => setTimeout(done, 50));
+          await sync(
+            sale([], {
+              exchangeRef: original.posLocalId,
+              originalPosLocalId: original.posLocalId,
+              returnedItems: [{ productId: id, quantity: 10 }],
+            }),
+          );
+        }
+        // Until the count is applied, stock only has the units it gave.
+        expect(await stockOf(id)).toBe(4);
+        await applyCount(id);
+        expect(await stockOf(id)).toBe(13);
+      },
+    );
+
+    /** A count typed a while ago that only reaches the server now. */
+    const saveLate = (
+      id: string,
+      countedQuantity: number,
+      seen: { stockQuantity: number; readAt: string },
+    ) =>
+      as('ADMIN')
+        .post('/inventory-variances', {
+          items: [
+            {
+              productId: id,
+              countedQuantity,
+              systemQuantity: seen.stockQuantity,
+              stockReadAt: seen.readAt,
+            },
+          ],
+        })
+        .expect(201);
+
+    it('does not take off an offline sale that arrives before the count is saved', async () => {
+      const id = await addProduct(10);
+      const seen = await look(id);
+      await sync(sale([[id, 2]], minutesAgo(5)));
+      await sell([[id, 1]]);
+      await saveLate(id, 8, seen);
+      await applyCount(id);
+      expect(await stockOf(id)).toBe(7);
+    });
+
+    it('does the same for a page that only knows how long ago it read stock', async () => {
+      const id = await addProduct(10);
+      const typedAt = Date.now();
+      await new Promise((done) => setTimeout(done, 200));
+      await sync(sale([[id, 2]], minutesAgo(5)));
+      await as('ADMIN')
+        .post('/inventory-variances', {
+          items: [
+            {
+              productId: id,
+              countedQuantity: 8,
+              systemQuantity: 10,
+              countedAgoMs: Date.now() - typedAt,
+            },
+          ],
+        })
+        .expect(201);
+      await applyCount(id);
+      expect(await stockOf(id)).toBe(8);
+    });
+
+    it('does the same for an offline sale that ran out of stock', async () => {
+      const id = await addProduct(1);
+      const seen = await look(id);
+      await sync(sale([[id, 4]], minutesAgo(5)));
+      await saveLate(id, 6, seen);
+      await applyCount(id);
+      expect(await stockOf(id)).toBe(6);
+      expect((await shortagesOf(id))[0].openQuantity).toBe(0);
+    });
+
+    it('does the same for returns and voids that arrive before the count is saved', async () => {
+      const id = await addProduct(2);
+      const early = sale([[id, 5]], minutesAgo(10));
+      const [, { serverId }] = await sync(
+        early,
+        sale([[id, 3]], minutesAgo(9)),
+      );
+      const seen = await look(id);
+      // Back on the shelf before it was counted as 6, but uploaded since.
+      await sync(
+        sale([], {
+          ...minutesAgo(5),
+          exchangeRef: early.posLocalId,
+          originalPosLocalId: early.posLocalId,
+          returnedItems: [{ productId: id, quantity: 5 }],
+        }),
+      );
+      // Brought back after it was counted.
+      await as('ADMIN').post(`/orders/${serverId}/void`).expect(201);
+      await saveLate(id, 6, seen);
+      await applyCount(id);
+      expect(await stockOf(id)).toBe(9);
+    });
+
+    it('leaves out a late sale that an applied count already took off', async () => {
+      const id = await addProduct(10);
+      await count(id, 8, 10);
+      await applyCount(id);
+      const seen = await look(id);
+      await sync(sale([[id, 2]], minutesAgo(5)));
+      await saveLate(id, 7, seen);
+      await applyCount(id);
+      expect(await stockOf(id)).toBe(7);
+    });
+
     const serverTime = async (): Promise<string> =>
       (await as('ADMIN').get('/inventory-variances/window').expect(200)).body
         .serverTime;
@@ -827,6 +1548,14 @@ suite('stock control (e2e)', () => {
       await importPdf(id, 10, 12, printedAt);
       await importPdf(id, 10, 12, printedAt);
       expect(await stockOf(id)).toBe(8);
+    });
+
+    it('does not take off an older sale uploaded after the PDF was printed', async () => {
+      const id = await addProduct(12);
+      const printedAt = await serverTime();
+      await sync(sale([[id, 2]], minutesAgo(5)));
+      await importPdf(id, 10, 12, printedAt);
+      expect(await stockOf(id)).toBe(10);
     });
 
     it('ignores a PDF whose count was applied or replaced', async () => {
@@ -874,6 +1603,9 @@ suite('stock control (e2e)', () => {
           waiting: [] as Array<Record<string, any>>,
         }));
         const sold: Array<{ local: string; quantity: number }> = [];
+        const exchanges: Array<{ local: string; of: (typeof sold)[number] }> =
+          [];
+        const mistyped: Array<{ path: string; units: number }> = [];
         const synced = new Map<string, string>();
         const log: string[] = [];
         const upload = async (register: (typeof registers)[number]) => {
@@ -899,6 +1631,14 @@ suite('stock control (e2e)', () => {
           log.push(`upload ${orders.length}`);
         };
         let counted = false;
+        const correct = async () => {
+          const [wrong] = mistyped.splice(random(mistyped.length), 1);
+          const items = delivery([[id, wrong.units]]).items;
+          const response = await as('ADMIN').put(wrong.path, { items });
+          // Refused while fewer are in stock. A count puts that right.
+          if (response.status !== 200) mistyped.push(wrong);
+          log.push(`correct to ${wrong.units}: ${response.status}`);
+        };
 
         for (let step = 0; step < 60; step++) {
           await pause();
@@ -919,16 +1659,30 @@ suite('stock control (e2e)', () => {
             // Bring back the whole sale for nothing in return.
             const [back] = sold.splice(random(sold.length), 1);
             shelf += back.quantity;
-            register.waiting.push(
-              sale([], {
-                ...time,
-                exchangeRef: back.local,
-                originalPosLocalId: back.local,
-                returnedItems: [{ productId: id, quantity: back.quantity }],
-              }),
-            );
+            const exchange = sale([], {
+              ...time,
+              exchangeRef: back.local,
+              originalPosLocalId: back.local,
+              returnedItems: [{ productId: id, quantity: back.quantity }],
+            });
+            exchanges.push({ local: exchange.posLocalId, of: back });
+            register.waiting.push(exchange);
             log.push(`exchange ${back.quantity}`);
           } else if (kind < 60) {
+            const undone = exchanges.findIndex(
+              ({ local, of }) => synced.has(local) && of.quantity <= shelf,
+            );
+            if (undone >= 0 && random(2) === 0) {
+              // The customer takes the returned units again.
+              const [{ local, of }] = exchanges.splice(undone, 1);
+              shelf -= of.quantity;
+              sold.push(of);
+              await as('ADMIN')
+                .post(`/orders/${synced.get(local)}/void`)
+                .expect(201);
+              log.push(`void exchange ${of.quantity}`);
+              continue;
+            }
             const index = sold.findIndex((entry) => synced.has(entry.local));
             if (index >= 0) {
               const [back] = sold.splice(index, 1);
@@ -941,14 +1695,20 @@ suite('stock control (e2e)', () => {
           } else if (kind < 70) {
             const quantity = 1 + random(15);
             shelf += quantity;
-            await as('ADMIN')
-              .post('/inventory-deliveries', delivery([[id, quantity]]))
+            // Some are typed in too high and corrected later.
+            const extra = random(2) * (1 + random(6));
+            const { body } = await as('ADMIN')
+              .post('/inventory-deliveries', delivery([[id, quantity + extra]]))
               .expect(201);
-            log.push(`deliver ${quantity}`);
+            const path = `/inventory-deliveries/${body.id}`;
+            if (extra > 0) mistyped.push({ path, units: quantity });
+            log.push(`deliver ${quantity}+${extra}`);
           } else if (kind < 82) {
             await count(id, shelf, await stockOf(id));
             counted = true;
             log.push(`count ${shelf}`);
+          } else if (kind < 92 && kind >= 88 && mistyped.length > 0) {
+            await correct();
           } else if (kind < 88 && counted) {
             await as('ADMIN').post('/inventory-variances/apply', {
               productIds: [id],
@@ -961,6 +1721,8 @@ suite('stock control (e2e)', () => {
         await pause();
         await count(id, shelf, await stockOf(id));
         log.push(`last count ${shelf}`);
+        await pause();
+        while (mistyped.length > 0) await correct();
         if (seed % 2 === 0) await applyCount(id);
         for (let round = 0; round < 3; round++) {
           for (const register of registers) await upload(register);
@@ -977,9 +1739,541 @@ suite('stock control (e2e)', () => {
       },
       30000,
     );
+
+    /**
+     * The same idea where stock runs out often. Counts are saved a while
+     * after they were typed, and there is no fresh count at the end to hide
+     * an earlier mistake. Steps are far enough apart that a slow request does
+     * not move a sale past a count. A count that works out below zero is saved as 0, so
+     * these seeds are ones where that does not happen.
+     */
+    it('stays at the real shelf when stock keeps running out', async () => {
+      const day = async (seed: number) => {
+        let state = seed * 7919 + 13;
+        const random = (n: number) => {
+          state = (state * 1103515245 + 12345) % 2147483648;
+          return Math.floor((state / 2147483648) * n);
+        };
+        const pause = () => new Promise((done) => setTimeout(done, 60));
+        const system = random(4);
+        const id = await addProduct(system);
+        let shelf = system + 15 + random(20);
+        const registers = [0, 1, 2].map(() => ({
+          clock: (random(1200) - 600) * 1000,
+          waiting: [] as Array<Record<string, any>>,
+        }));
+        const sold: Array<{ local: string; quantity: number }> = [];
+        const exchanges: Array<{ local: string; of: (typeof sold)[number] }> =
+          [];
+        const mistyped: Array<{ path: string; units: number }> = [];
+        const synced = new Map<string, string>();
+        const log: string[] = [];
+        let typed: {
+          counted: number;
+          seen: Awaited<ReturnType<typeof look>>;
+        } | null = null;
+        let waiting = false;
+        let counted = false;
+        const upload = async (register: (typeof registers)[number]) => {
+          const orders = register.waiting.splice(0);
+          if (orders.length === 0) return;
+          const response = await as('CASHIER')
+            .post('/pos/sync', {
+              terminalId: 'T-TEST',
+              orders,
+              payments: [],
+              sentAt: new Date(Date.now() + register.clock),
+            })
+            .expect(200);
+          for (const row of response.body.results.orders) {
+            if (row.status === 'SUCCESS')
+              synced.set(row.posLocalId, row.serverId);
+            else
+              register.waiting.push(
+                orders.find((order) => order.posLocalId === row.posLocalId)!,
+              );
+          }
+          log.push(`upload ${orders.length}`);
+        };
+        const save = async () => {
+          await saveLate(id, typed!.counted, typed!.seen);
+          log.push(`save ${typed!.counted}`);
+          typed = null;
+          waiting = counted = true;
+        };
+        const apply = async () => {
+          await applyCount(id);
+          waiting = false;
+          log.push('apply');
+        };
+
+        const correct = async () => {
+          const [wrong] = mistyped.splice(random(mistyped.length), 1);
+          const items = delivery([[id, wrong.units]]).items;
+          const response = await as('ADMIN').put(wrong.path, { items });
+          // Refused while fewer are in stock. A count puts that right.
+          if (response.status !== 200) mistyped.push(wrong);
+          log.push(`correct to ${wrong.units}: ${response.status}`);
+        };
+
+        for (let step = 0; step < 40; step++) {
+          await pause();
+          const register = registers[random(3)];
+          const time = {
+            completedAt: new Date(Date.now() + register.clock).toISOString(),
+          };
+          const kind = random(100);
+          if (kind < 40 && shelf > 0) {
+            const quantity = 1 + random(Math.min(4, shelf));
+            shelf -= quantity;
+            const order = sale([[id, quantity]], time);
+            sold.push({ local: order.posLocalId, quantity });
+            register.waiting.push(order);
+            log.push(`sell ${quantity}`);
+            if (random(2) === 0) await upload(register);
+          } else if (kind < 50 && sold.length > 0) {
+            const [back] = sold.splice(random(sold.length), 1);
+            shelf += back.quantity;
+            const exchange = sale([], {
+              ...time,
+              exchangeRef: back.local,
+              originalPosLocalId: back.local,
+              returnedItems: [{ productId: id, quantity: back.quantity }],
+            });
+            exchanges.push({ local: exchange.posLocalId, of: back });
+            register.waiting.push(exchange);
+            log.push(`exchange ${back.quantity}`);
+          } else if (kind < 60) {
+            const undone = exchanges.findIndex(
+              ({ local, of }) => synced.has(local) && of.quantity <= shelf,
+            );
+            if (undone >= 0 && random(2) === 0) {
+              // The customer takes the returned units again.
+              const [{ local, of }] = exchanges.splice(undone, 1);
+              shelf -= of.quantity;
+              sold.push(of);
+              await as('ADMIN')
+                .post(`/orders/${synced.get(local)}/void`)
+                .expect(201);
+              log.push(`void exchange ${of.quantity}`);
+              continue;
+            }
+            const index = sold.findIndex((entry) => synced.has(entry.local));
+            if (index < 0) continue;
+            const [back] = sold.splice(index, 1);
+            shelf += back.quantity;
+            await as('ADMIN')
+              .post(`/orders/${synced.get(back.local)}/void`)
+              .expect(201);
+            log.push(`void ${back.quantity}`);
+          } else if (kind < 66) {
+            const quantity = 1 + random(8);
+            shelf += quantity;
+            // Some are typed in too high and corrected later.
+            const extra = random(2) * (1 + random(6));
+            const { body } = await as('ADMIN')
+              .post('/inventory-deliveries', delivery([[id, quantity + extra]]))
+              .expect(201);
+            const path = `/inventory-deliveries/${body.id}`;
+            if (extra > 0) mistyped.push({ path, units: quantity });
+            log.push(`deliver ${quantity}+${extra}`);
+          } else if (kind < 82) {
+            if (typed) {
+              await save();
+            } else {
+              typed = { counted: shelf, seen: await look(id) };
+              log.push(`type ${shelf}`);
+            }
+          } else if (kind >= 94 && mistyped.length > 0 && !typed) {
+            await correct();
+          } else if (kind < 90 && waiting && !typed) {
+            await apply();
+          } else {
+            await upload(register);
+          }
+        }
+        if (typed) await save();
+        for (let round = 0; round < 3; round++) {
+          for (const register of registers) await upload(register);
+        }
+        if (waiting) await apply();
+        for (let left = mistyped.length; left > 0; left--) await correct();
+        // One that is still refused adds units the shelf never had.
+        if (!counted || mistyped.length > 0) return null;
+        const open = (await shortagesOf(id)).reduce(
+          (sum, row) => sum + row.openQuantity,
+          0,
+        );
+        const difference = (await stockOf(id)) - open - shelf;
+        return difference === 0 ? null : { seed, difference, log };
+      };
+
+      const wrong: unknown[] = [];
+      for (let seed = 1; seed <= 32; seed += 8) {
+        const days = Array.from({ length: 8 }, (_, i) => day(seed + i));
+        wrong.push(...(await Promise.all(days)).filter(Boolean));
+      }
+      expect(wrong).toEqual([]);
+    }, 120000);
   });
 
   describe('back office', () => {
+    const receive = async (id: string, units: number, extra = {}) =>
+      (
+        await as('ADMIN')
+          .post('/inventory-deliveries', delivery([[id, units]], extra))
+          .expect(201)
+      ).body.id as string;
+    const change = (deliveryId: string, body: object) =>
+      as('ADMIN').put(`/inventory-deliveries/${deliveryId}`, body);
+    async function remove(kind: string, recordId: string) {
+      await as('ADMIN').del(`/${kind}/${recordId}`).expect(200);
+      await as('ADMIN').del(`/${kind}/${recordId}/permanent`).expect(200);
+    }
+    const giveBack = async (id: string, quantity: number) =>
+      (
+        await as('ADMIN')
+          .post('/inventory-returns', {
+            supplierId,
+            returnedItems: [
+              {
+                productId: id,
+                productName: 'X',
+                quantity,
+                unitCost: 10,
+                totalCost: quantity * 10,
+              },
+            ],
+          })
+          .expect(201)
+      ).body.id as string;
+    async function countShelf(id: string, counted: number, apply = true) {
+      const { stockQuantity, readAt } = await look(id);
+      await as('ADMIN')
+        .post('/inventory-variances', {
+          items: [
+            {
+              productId: id,
+              countedQuantity: counted,
+              systemQuantity: stockQuantity,
+              stockReadAt: readAt,
+            },
+          ],
+        })
+        .expect(201);
+      if (apply) await applyCount(id);
+    }
+    const applyCount = (id: string) =>
+      as('ADMIN')
+        .post('/inventory-variances/apply', { productIds: [id] })
+        .expect(201);
+
+    describe('undoing a delivery or return that was counted since', () => {
+      it.each(['applied', 'waiting'])(
+        'keeps the counted stock when a delivery is deleted (count %s)',
+        async (state) => {
+          const id = await addProduct(20);
+          const deliveryId = await receive(id, 10);
+          await countShelf(id, 25, state === 'applied');
+          await remove('inventory-deliveries', deliveryId);
+          if (state === 'waiting') {
+            expect(await stockOf(id)).toBe(20);
+            await applyCount(id);
+          }
+          expect(await stockOf(id)).toBe(25);
+        },
+      );
+
+      it('takes the units off when the waiting count is cleared', async () => {
+        const id = await addProduct(20);
+        const deliveryId = await receive(id, 10);
+        await countShelf(id, 25, false);
+        await change(deliveryId, { status: 'PENDING' }).expect(200);
+        const [{ id: countId }] = await db.query(
+          `SELECT id FROM inventory_variance_counts WHERE "productId" = $1`,
+          [id],
+        );
+        await as('ADMIN').del(`/inventory-variances/${countId}`).expect(204);
+        expect(await stockOf(id)).toBe(20);
+        await change(deliveryId, { status: 'RECEIVED' }).expect(200);
+        expect(await stockOf(id)).toBe(30);
+      });
+
+      it.each(['applied', 'waiting', 'applied in between'])(
+        'moves nothing when a delivery is changed and changed back (count %s)',
+        async (state) => {
+          const id = await addProduct(20);
+          const deliveryId = await receive(id, 10);
+          await countShelf(id, 25, state === 'applied');
+          const items = (units: number) => ({
+            items: delivery([[id, units]]).items,
+          });
+          for (const [there, back] of [
+            [{ status: 'PENDING' }, { status: 'RECEIVED' }],
+            [items(4), items(10)],
+          ]) {
+            await change(deliveryId, there).expect(200);
+            if (state === 'applied in between') {
+              await as('ADMIN').post('/inventory-variances/apply', {
+                productIds: [id],
+              });
+            }
+            await change(deliveryId, back).expect(200);
+          }
+          if (state === 'waiting') await applyCount(id);
+          expect(await stockOf(id)).toBe(25);
+        },
+      );
+
+      it('still moves what came in after the count', async () => {
+        const id = await addProduct(20);
+        const deliveryId = await receive(id, 10);
+        await countShelf(id, 25);
+        const later = await receive(id, 6);
+        const save = (units: number) =>
+          change(deliveryId, { items: delivery([[id, units]]).items }).expect(
+            200,
+          );
+        await save(13);
+        expect(await stockOf(id)).toBe(34);
+        await save(11);
+        expect(await stockOf(id)).toBe(32);
+        await save(8);
+        expect(await stockOf(id)).toBe(31);
+        await remove('inventory-deliveries', later);
+        expect(await stockOf(id)).toBe(25);
+        await remove('inventory-deliveries', deliveryId);
+        expect(await stockOf(id)).toBe(25);
+      });
+
+      it('adds a delivery that was not there yet when it was counted', async () => {
+        const id = await addProduct(20);
+        const deliveryId = await receive(id, 10);
+        await change(deliveryId, { status: 'PENDING' }).expect(200);
+        await countShelf(id, 25);
+        await change(deliveryId, { status: 'RECEIVED' }).expect(200);
+        expect(await stockOf(id)).toBe(35);
+      });
+
+      it('does the same for supplier returns and their replacements', async () => {
+        const id = await addProduct(20);
+        const returnId = await giveBack(id, 6);
+        await as('ADMIN')
+          .put(`/inventory-returns/${returnId}/resolve`, {
+            resolutionType: 'REPLACEMENT',
+            replacementItems: [
+              {
+                productId: id,
+                productName: 'X',
+                quantity: 4,
+                unitCost: 10,
+                totalCost: 40,
+              },
+            ],
+          })
+          .expect(200);
+        const settled = await giveBack(id, 3);
+        const settling = await receive(id, 1, {
+          returnResolutions: [
+            {
+              returnId: settled,
+              action: 'FULFILL',
+              replacementItems: [
+                {
+                  productId: id,
+                  productName: 'X',
+                  quantity: 3,
+                  unitCost: 10,
+                  totalCost: 30,
+                },
+              ],
+            },
+          ],
+        });
+        await countShelf(id, 25);
+        await remove('inventory-deliveries', settling);
+        expect(await stockOf(id)).toBe(25);
+        await as('ADMIN')
+          .put(`/inventory-returns/${returnId}/unresolve`)
+          .expect(200);
+        expect(await stockOf(id)).toBe(25);
+        for (const record of [returnId, settled]) {
+          await remove('inventory-returns', record);
+          expect(await stockOf(id)).toBe(25);
+        }
+      });
+
+      it('does it for records saved before this was written down', async () => {
+        const id = await addProduct(20);
+        const before = await receive(id, 10);
+        await countShelf(id, 25);
+        const after = await receive(id, 5);
+        await db.query(
+          `UPDATE inventory_deliveries SET "stockAdded" = NULL WHERE id = ANY($1)`,
+          [[before, after]],
+        );
+        await remove('inventory-deliveries', before);
+        expect(await stockOf(id)).toBe(30);
+        await remove('inventory-deliveries', after);
+        expect(await stockOf(id)).toBe(25);
+      });
+    });
+
+    describe('products that were unlimited for a while', () => {
+      const setUnlimited = (id: string, infiniteStock: boolean) =>
+        as('ADMIN').put(`/products/${id}`, { infiniteStock }).expect(200);
+      /** Starts tracking again, with a count of what is on the shelf. */
+      async function track(id: string, counted: number) {
+        await setUnlimited(id, false);
+        await countShelf(id, counted);
+        expect(await stockOf(id)).toBe(counted);
+      }
+      it('does not subtract a delivery that never added stock', async () => {
+        const id = await addProduct(0, { infinite: true });
+        const deliveryId = await receive(id, 10);
+        await track(id, 50);
+        await remove('inventory-deliveries', deliveryId);
+        expect(await stockOf(id)).toBe(50);
+      });
+
+      it.each([
+        ['a smaller quantity', { items: 4 }],
+        ['the product removed', { items: 0 }],
+        ['a new note', { notes: 'x' }],
+        ['another status', { status: 'PENDING' }],
+      ])('leaves stock alone when it is saved with %s', async (_, edit) => {
+        const id = await addProduct(0, { infinite: true });
+        const other = await addProduct(0);
+        const deliveryId = await receive(id, 10);
+        await track(id, 50);
+        const body =
+          'items' in edit
+            ? {
+                items: delivery([[edit.items ? id : other, edit.items || 1]])
+                  .items,
+              }
+            : edit;
+        await change(deliveryId, body).expect(200);
+        expect(await stockOf(id)).toBe(50);
+        await remove('inventory-deliveries', deliveryId);
+        expect([await stockOf(id), await stockOf(other)]).toEqual([50, 0]);
+      });
+
+      it('takes back only the units that were added after tracking started', async () => {
+        const id = await addProduct(0, { infinite: true });
+        const deliveryId = await receive(id, 10);
+        await track(id, 50);
+        const save = (units: number) =>
+          change(deliveryId, { items: delivery([[id, units]]).items }).expect(
+            200,
+          );
+        await save(12);
+        expect(await stockOf(id)).toBe(52);
+        await save(5);
+        expect(await stockOf(id)).toBe(50);
+        // The same units again: the count had them.
+        await save(10);
+        expect(await stockOf(id)).toBe(50);
+        await save(12);
+        expect(await stockOf(id)).toBe(52);
+        await remove('inventory-deliveries', deliveryId);
+        expect(await stockOf(id)).toBe(50);
+      });
+
+      it('still reverses a delivery received while it was tracked', async () => {
+        const id = await addProduct(20);
+        const deliveryId = await receive(id, 10);
+        await setUnlimited(id, true);
+        await receive(id, 7);
+        await setUnlimited(id, false);
+        expect(await stockOf(id)).toBe(30);
+        await remove('inventory-deliveries', deliveryId);
+        expect(await stockOf(id)).toBe(20);
+      });
+
+      it('adds a delivery once when it was reopened while unlimited', async () => {
+        const id = await addProduct(20);
+        const deliveryId = await receive(id, 10);
+        await setUnlimited(id, true);
+        await change(deliveryId, { status: 'PENDING' }).expect(200);
+        await track(id, 20);
+        await change(deliveryId, { status: 'RECEIVED' }).expect(200);
+        expect(await stockOf(id)).toBe(30);
+        await remove('inventory-deliveries', deliveryId);
+        expect(await stockOf(id)).toBe(20);
+      });
+
+      it('does the same for supplier returns and their replacements', async () => {
+        const id = await addProduct(0, { infinite: true });
+        const made = await giveBack(id, 6);
+        const replaced = await giveBack(id, 5);
+        const items = [
+          { productId: id, productName: 'X', quantity: 5, unitCost: 10 },
+        ];
+        await as('ADMIN')
+          .put(`/inventory-returns/${replaced}/resolve`, {
+            resolutionType: 'REPLACEMENT',
+            replacementItems: items.map((item) => ({ ...item, totalCost: 50 })),
+          })
+          .expect(200);
+        const settled = await giveBack(id, 3);
+        const settling = await receive(id, 1, {
+          returnResolutions: [
+            {
+              returnId: settled,
+              action: 'FULFILL',
+              replacementItems: [{ ...items[0], quantity: 3, totalCost: 30 }],
+            },
+          ],
+        });
+        await track(id, 50);
+
+        await as('ADMIN')
+          .put(`/inventory-returns/${replaced}/unresolve`)
+          .expect(200);
+        expect(await stockOf(id)).toBe(50);
+        await remove('inventory-deliveries', settling);
+        expect(await stockOf(id)).toBe(50);
+        for (const returnId of [made, replaced, settled]) {
+          await remove('inventory-returns', returnId);
+          expect(await stockOf(id)).toBe(50);
+        }
+      });
+
+      it('works out what records saved before this moved', async () => {
+        const id = await addProduct(0, { infinite: true });
+        const unlimited = await receive(id, 10);
+        const returned = await giveBack(id, 6);
+        await track(id, 50);
+        const tracked = await receive(id, 8);
+        const returnedLater = await giveBack(id, 2);
+        expect(await stockOf(id)).toBe(56);
+        await db.query(
+          `UPDATE inventory_deliveries SET "stockAdded" = NULL WHERE id = ANY($1)`,
+          [[unlimited, tracked]],
+        );
+        await db.query(
+          `UPDATE inventory_returns SET "stockTaken" = NULL, "stockAdded" = NULL WHERE id = ANY($1)`,
+          [[returned, returnedLater]],
+        );
+        await remove('inventory-deliveries', unlimited);
+        await remove('inventory-returns', returned);
+        expect(await stockOf(id)).toBe(56);
+        await remove('inventory-returns', returnedLater);
+        expect(await stockOf(id)).toBe(58);
+        await remove('inventory-deliveries', tracked);
+        expect(await stockOf(id)).toBe(50);
+      });
+
+      it('does not let a request say what a delivery added', async () => {
+        const id = await addProduct(5);
+        const deliveryId = await receive(id, 10, { stockAdded: { [id]: 1 } });
+        await change(deliveryId, { stockAdded: {}, notes: 'x' }).expect(200);
+        await remove('inventory-deliveries', deliveryId);
+        expect(await stockOf(id)).toBe(5);
+      });
+    });
+
     it('blocks a supplier return larger than stock and saves nothing', async () => {
       const id = await addProduct(2);
       const body = (quantity: number) => ({
@@ -1000,6 +2294,61 @@ suite('stock control (e2e)', () => {
       await as('MANAGER').post('/inventory-returns', body(2)).expect(201);
       expect(await stockOf(id)).toBe(0);
     });
+
+    it.each(['FULFILL', 'CREDIT'])(
+      'only lets the delivery undo a return it settled (%s)',
+      async (action) => {
+        const id = await addProduct(20);
+        const other = await addProduct(0);
+        const { body: returned } = await as('ADMIN')
+          .post('/inventory-returns', {
+            supplierId,
+            returnedItems: [
+              { productId: id, productName: 'X', quantity: 5, unitCost: 10 },
+            ],
+          })
+          .expect(201);
+        const { body: settled } = await as('ADMIN')
+          .post(
+            '/inventory-deliveries',
+            delivery([[other, 10]], {
+              returnResolutions: [{ returnId: returned.id, action }],
+            }),
+          )
+          .expect(201);
+        const after = action === 'FULFILL' ? 20 : 15;
+        expect(await stockOf(id)).toBe(after);
+
+        const unresolve = () =>
+          as('ADMIN').put(`/inventory-returns/${returned.id}/unresolve`);
+        const refused = await unresolve().expect(400);
+        expect(refused.body.message).toContain('Edit that delivery');
+        await as('ADMIN')
+          .del(`/inventory-deliveries/${settled.id}`)
+          .expect(200);
+        const archived = await unresolve().expect(400);
+        expect(archived.body.message).toContain('Restore that delivery');
+        await as('ADMIN')
+          .post(`/inventory-deliveries/${settled.id}/restore`)
+          .expect(201);
+        await as('ADMIN')
+          .put(`/inventory-deliveries/${settled.id}`, { notes: 'checked' })
+          .expect(200);
+        expect(await stockOf(id)).toBe(after);
+
+        await as('ADMIN')
+          .put(`/inventory-deliveries/${settled.id}`, { returnResolutions: [] })
+          .expect(200);
+        expect(await stockOf(id)).toBe(15);
+        const [row] = await db.query(
+          `SELECT r.status, d."returnCreditAmount"::float AS credit
+             FROM inventory_returns r, inventory_deliveries d
+            WHERE r.id = $1 AND d.id = $2`,
+          [returned.id, settled.id],
+        );
+        expect(row).toEqual({ status: 'NOT_RESOLVED', credit: 0 });
+      },
+    );
 
     it('blocks undoing a delivery whose units were sold', async () => {
       const id = await addProduct(0);

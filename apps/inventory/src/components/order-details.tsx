@@ -182,12 +182,17 @@ export function OrderDetails({
               </strong>
             </p>
             {order.exchangeChild && (
-              <button
-                className="mt-1 text-xs text-orange-700 underline hover:text-orange-900"
-                onClick={() => onOpenOrder(order.exchangeChild.id)}
-              >
-                View exchange order →
-              </button>
+              <>
+                <p className="mt-1 text-xs text-orange-700">
+                  To void this sale, void its exchange first.
+                </p>
+                <button
+                  className="mt-1 text-xs text-orange-700 underline hover:text-orange-900"
+                  onClick={() => onOpenOrder(order.exchangeChild.id)}
+                >
+                  View exchange order →
+                </button>
+              </>
             )}
           </div>
         </div>

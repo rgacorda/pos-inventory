@@ -107,7 +107,12 @@ export function ShortagesPanel({
   const [busy, setBusy] = useState(false);
   const requestSeq = useRef(0);
   /** Stock when the dialog read it, or null when it is not known or tracked. */
-  const [stock, setStock] = useState<{ quantity: number; readAt: number } | null>(null);
+  const [stock, setStock] = useState<{
+    quantity: number;
+    readAt: number;
+    /** Server time of that number. Missing on older servers. */
+    serverReadAt?: string;
+  } | null>(null);
   const [counted, setCounted] = useState("");
 
   const load = useCallback(async () => {
@@ -162,8 +167,8 @@ export function ShortagesPanel({
     const readAt = Date.now();
     apiClient
       .getLiveStock(productId)
-      .then(({ stockQuantity }) => {
-        if (!cancelled) setStock({ quantity: stockQuantity, readAt });
+      .then(({ stockQuantity, readAt: serverReadAt }) => {
+        if (!cancelled) setStock({ quantity: stockQuantity, readAt, serverReadAt });
       })
       // Deleted or unlimited products have no stock to count.
       .catch(() => undefined);
@@ -204,6 +209,7 @@ export function ShortagesPanel({
                       ? {
                           countedQuantity: count,
                           systemQuantity: stock.quantity,
+                          stockReadAt: stock.serverReadAt,
                           countedAgoMs: Date.now() - stock.readAt,
                         }
                       : {}),

@@ -204,6 +204,18 @@ export const db = new POSDatabase();
 
 // Helper functions for common operations
 export const dbHelpers = {
+  // Save a sale and its payment together. If either cannot be saved, neither
+  // is, so the cashier can safely try again.
+  async saveSale(
+    order: Omit<LocalOrder, "id">,
+    payment: Omit<LocalPayment, "id">,
+  ) {
+    await db.transaction("rw", db.orders, db.payments, async () => {
+      await db.orders.add(order);
+      await db.payments.add(payment);
+    });
+  },
+
   // Get posLocalIds of all voided orders (used to exclude their payments from sync)
   async getVoidedOrderPosLocalIds(): Promise<Set<string>> {
     const voidedOrders = await db.orders
@@ -555,8 +567,8 @@ export const dbHelpers = {
     return db.orders.where("orderNumber").equals(orderNumber).first();
   },
 
-  async getExchangeChildOrder(orderNumber: string) {
-    return db.orders.where("exchangeRef").equals(orderNumber).first();
+  async getExchangesOf(orderNumber: string) {
+    return db.orders.where("exchangeRef").equals(orderNumber).toArray();
   },
 
   // Get today's orders

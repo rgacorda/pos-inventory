@@ -29,6 +29,16 @@ function httpStatus(error: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * The number printed on a receipt and uploaded with the sale. Two registers
+ * can complete a sale in the same millisecond, so three random digits follow
+ * the time. Digits only: the barcode then stays wide enough for 58mm paper.
+ */
+export function newOrderNumber(): string {
+  const random = Math.floor(Math.random() * 1000);
+  return `ORD-${Date.now()}${String(random).padStart(3, "0")}`;
+}
+
 /** Values a scan or typed entry might use for the same transaction. */
 export function candidateOrderNumbers(raw: string): string[] {
   const trimmed = raw.trim();
@@ -140,11 +150,17 @@ function mapServerPayments(
   });
 }
 
-async function fromLocal(order: LocalOrder): Promise<LocatedReceipt> {
-  const [payments, child] = await Promise.all([
+async function fromLocal(
+  order: LocalOrder,
+  voidedExchanges: string[] = [],
+): Promise<LocatedReceipt> {
+  const [payments, exchanges] = await Promise.all([
     dbHelpers.getPaymentsByOrder(order.posLocalId),
-    dbHelpers.getExchangeChildOrder(order.orderNumber),
+    dbHelpers.getExchangesOf(order.orderNumber),
   ]);
+  const child = exchanges.find(
+    (exchange) => !voidedExchanges.includes(exchange.posLocalId),
+  );
   return {
     order,
     payments,
@@ -172,6 +188,51 @@ async function fetchRemote(candidates: string[]): Promise<{
   }
 
   return { order: null, unreachable: false };
+}
+
+/** The server's copy of a sale saved on this register, or null when it has none. */
+async function fetchOwnSale(order: LocalOrder, timeout?: number) {
+  if (!apiClient.isOnline() || !apiClient.getAccessToken()) return null;
+  try {
+    const remote = await apiClient.lookupOrderByNumber(order.orderNumber, {
+      posLocalId: order.posLocalId,
+      timeout,
+    });
+    // Until this sale uploads, its number can lead to another register's sale.
+    return remote?.posLocalId === order.posLocalId ? remote : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ServerSaleState {
+  /** Why the sale can no longer be exchanged, or null when it can. */
+  blockedReason: string | null;
+  /** posLocalId of its exchanges that were voided, which no longer count. */
+  voidedExchanges: string[];
+}
+
+/**
+ * What other registers and the back office did with a sale saved on this
+ * register: exchanges and voids are only known to the server. Null when the
+ * server cannot be asked, because exchanges have to work offline.
+ */
+export async function serverSaleState(
+  order: LocalOrder,
+): Promise<ServerSaleState | null> {
+  const remote = await fetchOwnSale(order, 8000);
+  if (!remote) return null;
+  const child = remote.exchangeChildOrderNumber;
+  let blockedReason: string | null = null;
+  if (remote.status === OrderStatus.VOID) {
+    blockedReason = "This sale was voided on the server.";
+  } else if (remote.exchangedAt || child) {
+    blockedReason = `This sale was already exchanged${child ? ` (${child})` : ""}.`;
+  }
+  return {
+    blockedReason,
+    voidedExchanges: remote.voidedExchangePosLocalIds ?? [],
+  };
 }
 
 export function canExchangeReceipt(receipt: LocatedReceipt): boolean {
@@ -207,18 +268,21 @@ export async function locateReceipt(rawCode: string): Promise<LocateReceiptResul
   }
 
   if (local) {
-    const receipt = await fromLocal(local);
-    const remote = await fetchRemote([local.orderNumber]);
-    if (remote.order) {
-      const serverId = remote.order.id ? String(remote.order.id) : undefined;
+    const remote = await fetchOwnSale(local);
+    const receipt = await fromLocal(local, remote?.voidedExchangePosLocalIds);
+    if (remote) {
+      const serverId = remote.id ? String(remote.id) : undefined;
       receipt.order = {
         ...receipt.order,
         serverId: receipt.order.serverId || serverId,
+        ...(remote.status === OrderStatus.VOID
+          ? { status: OrderStatus.VOID }
+          : {}),
       };
-      const childNumber = remote.order.exchangeChildOrderNumber
-        ? String(remote.order.exchangeChildOrderNumber)
+      const childNumber = remote.exchangeChildOrderNumber
+        ? String(remote.exchangeChildOrderNumber)
         : undefined;
-      if (remote.order.exchangedAt || childNumber) {
+      if (remote.exchangedAt || childNumber) {
         receipt.alreadyExchanged = true;
         receipt.exchangeChildOrderNumber =
           receipt.exchangeChildOrderNumber || childNumber;

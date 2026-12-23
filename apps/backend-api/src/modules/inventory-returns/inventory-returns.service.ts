@@ -20,12 +20,12 @@ import {
   ReturnItemDto,
 } from './dto/inventory-return.dto';
 import { UserRole } from '@pos/shared-types';
+import { batchStockMoves, toStockUnits } from '../../common/stock-quantity';
 import {
-  adjustTrackedStock,
-  batchStockMoves,
-  sumStockByProduct,
-  toStockUnits,
-} from '../../common/stock-quantity';
+  movesBeforeRecorded,
+  moveRecordedStock,
+} from '../../common/moved-stock';
+import { lockProducts } from '../../common/sale-stock';
 import { saveOnce } from '../../common/client-request';
 
 @Injectable()
@@ -214,13 +214,17 @@ export class InventoryReturnsService {
         }),
       save: () =>
         this.inTransaction(undefined, async (manager) => {
-          const saved = await manager.save(inventoryReturn);
-
           // Not-yet-resolved returns pull the returned items out of sellable
           // stock immediately (they've physically been set aside for the
           // supplier), regardless of when/if the return is ever resolved.
-          await this.adjustStock(returnedItems, organizationId, -1, manager);
-          return saved;
+          await this.moveStock(
+            manager,
+            inventoryReturn,
+            'stockTaken',
+            [],
+            returnedItems,
+          );
+          return manager.save(inventoryReturn);
         }),
     });
   }
@@ -284,13 +288,15 @@ export class InventoryReturnsService {
       if (updateDto.returnedItems) {
         const newItems = this.normalizeItems(updateDto.returnedItems);
         // Only the net quantity difference per product should move stock.
-        const deltaItems = this.computeDeltaItems(
+        await this.moveStock(
+          manager,
+          inventoryReturn,
+          'stockTaken',
           inventoryReturn.returnedItems || [],
           newItems,
         );
         inventoryReturn.returnedItems = newItems;
         inventoryReturn.returnedTotalCost = this.sumTotalCost(newItems);
-        await this.adjustStock(deltaItems, organizationId, -1, manager);
       }
 
       return manager.save(inventoryReturn);
@@ -320,7 +326,6 @@ export class InventoryReturnsService {
           replacementItems: [],
           resolvedDeliveryId: null,
           addReplacementStock: false,
-          organizationId,
           manager,
         });
       }
@@ -339,7 +344,6 @@ export class InventoryReturnsService {
         replacementItems,
         resolvedDeliveryId: null,
         addReplacementStock: true,
-        organizationId,
         manager,
       });
     });
@@ -348,7 +352,37 @@ export class InventoryReturnsService {
   async unresolve(
     id: string,
     organizationId: string,
-    manager?: EntityManager,
+  ): Promise<InventoryReturn> {
+    return this.inTransaction(undefined, async (tx) => {
+      const { resolvedDeliveryId } = await this.lockReturn(
+        tx,
+        id,
+        organizationId,
+      );
+      const delivery = resolvedDeliveryId
+        ? await tx.findOne(InventoryDelivery, {
+            where: { id: resolvedDeliveryId, organizationId },
+            select: { id: true, deletedAt: true },
+          })
+        : null;
+      if (delivery) {
+        // The delivery still holds the credit or the replacement stock. It
+        // would resolve this return again the next time it is saved.
+        throw new BadRequestException(
+          delivery.deletedAt
+            ? 'An archived delivery settled this return. Restore that delivery, then remove the return from it.'
+            : 'A delivery settled this return. Edit that delivery and remove the return from it.',
+        );
+      }
+      return this.reopen(id, organizationId, tx);
+    });
+  }
+
+  /** Undoes a resolution. A delivery calls this for a return it lets go of. */
+  private async reopen(
+    id: string,
+    organizationId: string,
+    manager: EntityManager,
   ): Promise<InventoryReturn> {
     return this.inTransaction(manager, async (tx) => {
       const inventoryReturn = await this.lockReturn(tx, id, organizationId);
@@ -358,12 +392,16 @@ export class InventoryReturnsService {
         throw new BadRequestException('This return is not resolved.');
       }
 
-      const replacementItems = inventoryReturn.replacementItems || [];
-
       // Reverse the replacement stock previously added, since the resolution
       // is being undone (e.g. to correct the replacement items before
       // re-resolving).
-      await this.adjustStock(replacementItems, organizationId, -1, tx);
+      await this.moveStock(
+        tx,
+        inventoryReturn,
+        'stockAdded',
+        inventoryReturn.replacementItems || [],
+        [],
+      );
 
       inventoryReturn.replacementItems = null;
       inventoryReturn.replacementTotalCost = null;
@@ -507,7 +545,7 @@ export class InventoryReturnsService {
       for (const prev of previouslyLinked) {
         if (requestedIds.has(prev.id)) continue;
         if (prev.status === 'RESOLVED') {
-          await this.unresolve(prev.id, organizationId, tx);
+          await this.reopen(prev.id, organizationId, tx);
         } else if (prev.resolvedDeliveryId === deliveryId) {
           prev.resolvedDeliveryId = null;
           await tx.save(prev);
@@ -526,7 +564,7 @@ export class InventoryReturnsService {
             inventoryReturn.status === 'RESOLVED' &&
             inventoryReturn.resolvedDeliveryId === deliveryId
           ) {
-            await this.unresolve(inventoryReturn.id, organizationId, tx);
+            await this.reopen(inventoryReturn.id, organizationId, tx);
           }
           continue;
         }
@@ -549,7 +587,7 @@ export class InventoryReturnsService {
             continue;
           }
           if (inventoryReturn.resolvedDeliveryId === deliveryId) {
-            await this.unresolve(inventoryReturn.id, organizationId, tx);
+            await this.reopen(inventoryReturn.id, organizationId, tx);
           } else {
             throw new BadRequestException(
               'This return is already resolved and cannot be applied to this delivery.',
@@ -564,7 +602,6 @@ export class InventoryReturnsService {
             replacementItems: [],
             resolvedDeliveryId: deliveryId,
             addReplacementStock: false,
-            organizationId,
             manager: tx,
           });
         } else {
@@ -578,7 +615,6 @@ export class InventoryReturnsService {
             replacementItems,
             resolvedDeliveryId: deliveryId,
             addReplacementStock: true,
-            organizationId,
             manager: tx,
           });
         }
@@ -607,7 +643,6 @@ export class InventoryReturnsService {
       replacementItems: InventoryReturnItem[];
       resolvedDeliveryId: string | null;
       addReplacementStock: boolean;
-      organizationId: string;
       manager?: EntityManager;
     },
   ): Promise<InventoryReturn> {
@@ -621,18 +656,14 @@ export class InventoryReturnsService {
       inventoryReturn.resolvedDeliveryId = options.resolvedDeliveryId;
       inventoryReturn.resolvedAt = new Date();
 
-      const saved = await tx.save(inventoryReturn);
-
-      if (options.addReplacementStock && options.replacementItems.length > 0) {
-        await this.adjustStock(
-          options.replacementItems,
-          options.organizationId,
-          1,
-          tx,
-        );
-      }
-
-      return saved;
+      await this.moveStock(
+        tx,
+        inventoryReturn,
+        'stockAdded',
+        [],
+        options.addReplacementStock ? options.replacementItems : [],
+      );
+      return tx.save(inventoryReturn);
     });
   }
 
@@ -766,15 +797,16 @@ export class InventoryReturnsService {
       // Deleting a return should leave stock exactly as if it never existed:
       // give back whatever was deducted for the returned items, and reverse
       // any replacement stock that was added if it had been resolved.
-      await this.adjustStock(locked.returnedItems || [], organizationId, 1, tx);
-      if (locked.status === 'RESOLVED') {
-        await this.adjustStock(
-          locked.replacementItems || [],
-          organizationId,
-          -1,
-          tx,
-        );
-      }
+      const returnedItems = locked.returnedItems || [];
+      const replacementItems =
+        locked.status === 'RESOLVED' ? locked.replacementItems || [] : [];
+      await lockProducts(
+        tx,
+        [...returnedItems, ...replacementItems].map((item) => item.productId),
+        organizationId,
+      );
+      await this.moveStock(tx, locked, 'stockTaken', returnedItems, []);
+      await this.moveStock(tx, locked, 'stockAdded', replacementItems, []);
 
       await tx.remove(locked);
     });
@@ -899,56 +931,29 @@ export class InventoryReturnsService {
   }
 
   /**
-   * Computes the net per-product quantity difference between an old and
-   * new set of items, so editing an item list only ever moves stock by the
-   * actual change instead of re-applying the full new list.
+   * Moves stock for the returned items (`stockTaken`) or their replacements
+   * (`stockAdded`) as they change from `before` to `after`, and records on the
+   * return what really moved. The caller saves the return.
    */
-  private computeDeltaItems(
-    oldItems: Array<{ productId: string; quantity: number }>,
-    newItems: Array<{ productId: string; quantity: number }>,
-  ): Array<{ productId: string; quantity: number }> {
-    const oldQuantityByProduct = sumStockByProduct(oldItems);
-    const newQuantityByProduct = sumStockByProduct(newItems);
-    const productIds = new Set([
-      ...oldQuantityByProduct.keys(),
-      ...newQuantityByProduct.keys(),
-    ]);
-
-    const deltas: Array<{ productId: string; quantity: number }> = [];
-    for (const productId of productIds) {
-      const delta =
-        (newQuantityByProduct.get(productId) || 0) -
-        (oldQuantityByProduct.get(productId) || 0);
-      if (delta !== 0) {
-        deltas.push({ productId, quantity: delta });
-      }
-    }
-    return deltas;
-  }
-
-  /**
-   * Applies `multiplier * quantity` to each product's stock (multiplier of
-   * -1 deducts, +1 adds back). Items are summed per product first so a
-   * product appearing more than once in the same list is only fetched and
-   * saved once.
-   */
-  private async adjustStock(
-    items: Array<{ productId: string; quantity: number }>,
-    organizationId: string,
-    multiplier: 1 | -1,
-    manager?: EntityManager,
+  private async moveStock(
+    manager: EntityManager,
+    record: InventoryReturn,
+    field: 'stockTaken' | 'stockAdded',
+    before: InventoryReturnItem[],
+    after: InventoryReturnItem[],
   ) {
-    await this.inTransaction(manager, async (tx) => {
-      const quantityByProduct = sumStockByProduct(items);
-      for (const productId of [...quantityByProduct.keys()].sort()) {
-        const quantity = quantityByProduct.get(productId) || 0;
-        await adjustTrackedStock(
-          tx,
-          productId,
-          multiplier * quantity,
-          organizationId,
-        );
-      }
+    const moves =
+      record[field] ??
+      (await movesBeforeRecorded(manager, before, {
+        table: 'inventory_returns',
+        id: record.id,
+        at: field === 'stockAdded' ? record.resolvedAt : null,
+      }));
+    record[field] = await moveRecordedStock(manager, record.organizationId, {
+      direction: field === 'stockTaken' ? -1 : 1,
+      before,
+      after,
+      moves,
     });
   }
 

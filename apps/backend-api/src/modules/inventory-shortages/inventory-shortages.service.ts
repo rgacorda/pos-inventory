@@ -11,6 +11,8 @@ import { InventoryVarianceCount } from '../../entities/inventory-variance-count.
 import type { ProductEntity } from '../../entities/product.entity';
 import { requireOrganizationId } from '../../common/organization-scope';
 import {
+  baselineCorrection,
+  countTime,
   lockProduct,
   settleShortagesByCount,
   shortageActivity,
@@ -142,8 +144,13 @@ export class InventoryShortagesService {
   }
 
   dismiss(id: string, note: string | undefined, user: RequestUser) {
-    return this.change(id, user, (shortage) => {
+    return this.change(id, user, async (shortage, manager) => {
       this.assertOpen(shortage);
+      // A waiting count takes these units off when it is applied. Dismissing
+      // them first would leave stock that much too high.
+      if (shortage.openQuantity > 0) {
+        await this.assertNoWaitingCount(manager, shortage);
+      }
       shortage.status = 'DISMISSED';
       shortage.openQuantity = 0;
       return shortageActivity(user, 'Dismissed', note);
@@ -165,18 +172,7 @@ export class InventoryShortagesService {
       this.assertOpen(shortage);
       const units = shortage.openQuantity;
       if (units > 0 || counting) {
-        const pendingCount = await manager.exists(InventoryVarianceCount, {
-          where: {
-            organizationId: shortage.organizationId,
-            productId: shortage.productId,
-            status: 'PENDING',
-          },
-        });
-        if (pendingCount) {
-          throw new BadRequestException(
-            `${shortage.productName} has a saved count waiting in Variance Inventory. Apply or clear it first.`,
-          );
-        }
+        await this.assertNoWaitingCount(manager, shortage);
       }
       if (dto.deductStock) {
         if (units === 0) {
@@ -243,7 +239,7 @@ export class InventoryShortagesService {
       );
     }
     const [{ now }] = await manager.query(`SELECT clock_timestamp() AS now`);
-    const countedAt = new Date(+now - (dto.countedAgoMs ?? 0));
+    const countedAt = countTime(now, dto);
 
     shortage.status = 'RESOLVED';
     shortage.resolution = dto.deductStock ? 'DEDUCTED' : 'COUNTED';
@@ -261,8 +257,18 @@ export class InventoryShortagesService {
           countedAt,
           user,
         );
+    const systemQuantity =
+      dto.systemQuantity! +
+      (dto.deductStock
+        ? 0
+        : await baselineCorrection(
+            manager,
+            shortage.organizationId,
+            product.id,
+            countedAt,
+          ));
     const before = product.stockQuantity;
-    const after = before + counted - dto.systemQuantity! - shortSinceCount;
+    const after = before + counted - systemQuantity - shortSinceCount;
     if (after < 0) {
       throw new BadRequestException(
         `More ${product.name} was sold since you opened this. Count it again.`,
@@ -280,7 +286,7 @@ export class InventoryShortagesService {
         organizationId: shortage.organizationId,
         productId: product.id,
         countedQuantity: counted,
-        systemQuantity: dto.systemQuantity!,
+        systemQuantity,
         countedAt,
         status: 'APPLIED',
         countedByUserId: actorId,
@@ -301,6 +307,24 @@ export class InventoryShortagesService {
     if (shortage.status === 'RESOLVED' || shortage.status === 'DISMISSED') {
       throw new BadRequestException(
         `This shortage is already ${shortage.status.toLowerCase()}`,
+      );
+    }
+  }
+
+  private async assertNoWaitingCount(
+    manager: EntityManager,
+    shortage: InventoryShortage,
+  ) {
+    const waiting = await manager.exists(InventoryVarianceCount, {
+      where: {
+        organizationId: shortage.organizationId,
+        productId: shortage.productId,
+        status: 'PENDING',
+      },
+    });
+    if (waiting) {
+      throw new BadRequestException(
+        `${shortage.productName} has a saved count waiting in Variance Inventory. Apply or clear it first.`,
       );
     }
   }

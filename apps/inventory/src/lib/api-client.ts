@@ -592,7 +592,7 @@ class APIClient {
 
   async getLiveStock(
     productId: string,
-  ): Promise<{ productId: string; stockQuantity: number }> {
+  ): Promise<{ productId: string; stockQuantity: number; readAt?: string }> {
     const response = await this.client.get(
       `/inventory-variances/stock/${productId}`,
     );
@@ -606,6 +606,7 @@ class APIClient {
       note?: string;
       countedQuantity?: number;
       systemQuantity?: number;
+      stockReadAt?: string;
       countedAgoMs?: number;
     },
   ): Promise<InventoryShortage> {
@@ -981,7 +982,12 @@ class APIClient {
     const response = await this.client.get(
       `/inventory-variances/stock/${productId}`,
     );
-    return response.data as { productId: string; stockQuantity: number };
+    return response.data as {
+      productId: string;
+      stockQuantity: number;
+      /** Server time of that number. Missing on older servers. */
+      readAt?: string;
+    };
   }
 
   async saveVarianceCounts(data: {
@@ -989,6 +995,7 @@ class APIClient {
       productId: string;
       countedQuantity: number;
       systemQuantity?: number;
+      stockReadAt?: string;
       countedAgoMs?: number;
     }[];
   }) {

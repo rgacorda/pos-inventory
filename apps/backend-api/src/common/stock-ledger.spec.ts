@@ -89,6 +89,31 @@ describe('stock ledger', () => {
     expect(exchangeShouldRestoreStock({ status: OrderStatus.VOID })).toBe(false);
   });
 
+  it('tells a repeated report of one exchange from a second exchange', () => {
+    const exchanged = (exchangePosLocalId?: string) => ({
+      status: OrderStatus.SYNCED,
+      exchangedAt: new Date(),
+      returnedItems: [{ exchangePosLocalId }],
+    });
+    const second = { posLocalId: 'second', isOnlyExchange: false };
+    expect(exchangeShouldRestoreStock(exchanged('second'), second)).toBe(false);
+    expect(exchangeShouldRestoreStock(exchanged('first'), second)).toBe(true);
+    // Saved before returns named their exchange.
+    expect(exchangeShouldRestoreStock(exchanged(), second)).toBe(true);
+    expect(
+      exchangeShouldRestoreStock(exchanged(), {
+        posLocalId: 'first',
+        isOnlyExchange: true,
+      }),
+    ).toBe(false);
+    expect(
+      exchangeShouldRestoreStock(
+        { ...exchanged('first'), status: OrderStatus.VOID },
+        second,
+      ),
+    ).toBe(false);
+  });
+
   it('does not restock a draft that never took stock', () => {
     const stock = new Map([['a', 20]]);
     voidSale(stock, OrderStatus.PENDING, [{ productId: 'a', quantity: 5 }]);

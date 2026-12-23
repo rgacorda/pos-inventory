@@ -261,9 +261,14 @@ class APIClient {
     return response.data;
   }
 
-  async lookupOrderByNumber(orderNumber: string): Promise<any> {
+  async lookupOrderByNumber(
+    orderNumber: string,
+    options: { posLocalId?: string; timeout?: number } = {},
+  ): Promise<any> {
+    const { posLocalId, timeout } = options;
     const response = await this.client.get("/orders/lookup", {
-      params: { orderNumber },
+      params: { orderNumber, posLocalId },
+      ...(timeout ? { timeout } : {}),
     });
     return response.data;
   }
@@ -1148,6 +1153,7 @@ export class SyncService {
     const items = Array.isArray(order.items) ? order.items : [];
     return {
       posLocalId: order.posLocalId,
+      orderNumber: order.orderNumber,
       terminalId: order.terminalId,
       cashierId: order.cashierId,
       cashierName: order.cashierName,

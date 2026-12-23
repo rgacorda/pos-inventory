@@ -16,6 +16,7 @@ import {
   formatPriceBreakdownLabel,
 } from "@pos/shared-utils";
 import { LocalOrder, LocalPayment, LocalProduct, dbHelpers } from "@/lib/db";
+import { serverSaleState, type ServerSaleState } from "@/lib/receipt-lookup";
 import {
   Dialog,
   DialogContent,
@@ -62,7 +63,7 @@ import {
   CreditCard,
   Wallet,
 } from "lucide-react";
-import { showSuccessToast } from "@/lib/toast-utils";
+import { showErrorToast, showSuccessToast } from "@/lib/toast-utils";
 import { OrderStatus, PaymentMethod, PaymentStatus } from "@pos/shared-types";
 import { useCart, ExchangedItem } from "@/contexts/cart-context";
 import { format } from "date-fns";
@@ -306,17 +307,44 @@ export default function OrdersPage() {
     return map;
   }, [products]);
 
-  // Find the exchange order created for the selected order (local lookup)
-  const exchangeChildOrder = useMemo(() => {
-    if (!selectedOrder || !orders) return null;
-    return orders.find((o) => o.exchangeRef === selectedOrder.orderNumber) ?? null;
-  }, [selectedOrder, orders]);
-
   // Find the original order for an exchange order (local lookup)
   const exchangeParentOrder = useMemo(() => {
     if (!selectedOrder?.exchangeRef || !orders) return null;
     return orders.find((o) => o.orderNumber === selectedOrder.exchangeRef) ?? null;
   }, [selectedOrder, orders]);
+
+  // An exchange or void made elsewhere is only known to the server.
+  const [checkedSale, setCheckedSale] = useState<
+    ({ posLocalId: string } & ServerSaleState) | null
+  >(null);
+  useEffect(() => {
+    if (selectedOrder?.status !== OrderStatus.COMPLETED) return;
+    const { posLocalId } = selectedOrder;
+    let cancelled = false;
+    void serverSaleState(selectedOrder).then((state) => {
+      if (!cancelled) setCheckedSale(state && { posLocalId, ...state });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedOrder]);
+  const serverState =
+    selectedOrder && checkedSale?.posLocalId === selectedOrder.posLocalId
+      ? checkedSale
+      : null;
+  const blockedReason = serverState?.blockedReason ?? null;
+
+  // Find the exchange order created for the selected order (local lookup)
+  const exchangeChildOrder = useMemo(() => {
+    if (!selectedOrder || !orders) return null;
+    return (
+      orders.find(
+        (o) =>
+          o.exchangeRef === selectedOrder.orderNumber &&
+          !serverState?.voidedExchanges.includes(o.posLocalId),
+      ) ?? null
+    );
+  }, [selectedOrder, orders, serverState]);
 
   // Exchange PIN gate
   const [showExchangePinDialog, setShowExchangePinDialog] = useState(false);
@@ -404,7 +432,7 @@ export default function OrdersPage() {
     if (!order) return false;
     if (order.status !== OrderStatus.COMPLETED) return false;
     // Prevent re-exchange if an exchange order already exists for this order
-    if (exchangeChildOrder) return false;
+    if (exchangeChildOrder || blockedReason) return false;
     return true;
   };
 
@@ -458,6 +486,11 @@ export default function OrdersPage() {
 
   const handleProceedExchange = () => {
     if (!selectedOrder || selectedReturnItems.size === 0) return;
+    if (blockedReason) {
+      showErrorToast("Cannot Exchange", { description: blockedReason });
+      setShowExchangeDialog(false);
+      return;
+    }
 
     const items = (selectedOrder.items ?? []).filter((_, idx) =>
       selectedReturnItems.has(idx),
@@ -817,6 +850,12 @@ export default function OrdersPage() {
                       View exchange transaction ({exchangeChildOrder.orderNumber}) →
                     </button>
                   </div>
+                </div>
+              )}
+
+              {blockedReason && !exchangeChildOrder && (
+                <div className="rounded-lg border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-medium text-orange-800">
+                  {blockedReason} You can still reprint the receipt.
                 </div>
               )}
 

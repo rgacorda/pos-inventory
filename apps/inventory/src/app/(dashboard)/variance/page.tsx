@@ -216,6 +216,8 @@ export default function VarianceInventoryPage() {
   const applyingRef = useRef(false);
   const [baselines, setBaselines] = useState<Record<string, number>>({});
   const baselineTimesRef = useRef<Record<string, number>>({});
+  /** Server time of each baseline, when the server supplied the number. */
+  const baselineReadAtRef = useRef<Record<string, string | undefined>>({});
   const baselineLoadsRef = useRef<Record<string, Promise<void>>>({});
   const [isAdmin, setIsAdmin] = useState(false);
   const [countingWindow, setCountingWindow] = useState<VarianceWindow | null>(null);
@@ -477,6 +479,7 @@ export default function VarianceInventoryPage() {
     if (baselinesRef.current[productId] !== undefined) return;
     baselinesRef.current = { ...baselinesRef.current, [productId]: stock };
     baselineTimesRef.current[productId] = Date.now();
+    delete baselineReadAtRef.current[productId];
     setBaselines(baselinesRef.current);
   }
 
@@ -490,10 +493,11 @@ export default function VarianceInventoryPage() {
     rememberBaseline(productId, stockOnScreen);
     baselineLoadsRef.current[productId] = apiClient
       .getVarianceStock(productId)
-      .then(({ stockQuantity }) => {
+      .then(({ stockQuantity, readAt }) => {
         if (baselinesRef.current[productId] === undefined) return;
         baselinesRef.current = { ...baselinesRef.current, [productId]: stockQuantity };
         baselineTimesRef.current[productId] = Date.now();
+        baselineReadAtRef.current[productId] = readAt;
         setBaselines(baselinesRef.current);
       })
       .catch(() => undefined);
@@ -518,6 +522,7 @@ export default function VarianceInventoryPage() {
       return {
         ...item,
         systemQuantity: baselinesRef.current[item.productId],
+        stockReadAt: baselineReadAtRef.current[item.productId],
         countedAgoMs: Math.max(
           0,
           Date.now() - baselineTimesRef.current[item.productId],

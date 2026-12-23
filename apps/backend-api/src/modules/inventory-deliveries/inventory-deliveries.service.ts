@@ -17,12 +17,11 @@ import {
   belowCostPricingMessage,
   roundMoney,
 } from '@pos/shared-utils';
+import { batchStockMoves, toStockUnits } from '../../common/stock-quantity';
 import {
-  adjustTrackedStock,
-  batchStockMoves,
-  sumStockByProduct,
-  toStockUnits,
-} from '../../common/stock-quantity';
+  movesBeforeRecorded,
+  moveRecordedStock,
+} from '../../common/moved-stock';
 import { saveOnce } from '../../common/client-request';
 import { pricingOf, recordPriceChanges } from '../../common/price-history';
 import type { StockActor } from '../../common/sale-stock';
@@ -375,6 +374,7 @@ export class InventoryDeliveriesService {
   private dropServerFields(dto: Record<string, unknown>) {
     for (const key of [
       'id',
+      'stockAdded',
       'editHistory',
       'editHistoryDismissedAt',
       'createdByUserId',
@@ -467,8 +467,9 @@ export class InventoryDeliveriesService {
   }
 
   /**
-   * Moves stock by the net unit difference and updates cost/supplier
-   * without writing stockQuantity from a previously loaded row. Product
+   * Moves stock by the net unit difference, records on the delivery what
+   * moved, and updates cost/supplier without writing stockQuantity
+   * from a previously loaded row. Product
    * ids are sorted so this cannot deadlock with a sale, which locks in
    * the same order.
    *
@@ -499,17 +500,24 @@ export class InventoryDeliveriesService {
       halfPackMarkupFixed?: number | null;
     }>,
     organizationId: string,
-    supplierId?: string | null,
-    saving?: DeliveryCostStamp | null,
+    supplierId: string | null,
+    delivery: InventoryDelivery,
     actor?: StockActor | null,
   ) {
-    const oldTotals = sumStockByProduct(oldItems);
-    const newTotals = sumStockByProduct(newItems);
-    const deltas = new Map<string, number>();
-    for (const productId of new Set([...oldTotals.keys(), ...newTotals.keys()])) {
-      const delta = (newTotals.get(productId) || 0) - (oldTotals.get(productId) || 0);
-      if (delta !== 0) deltas.set(productId, delta);
-    }
+    delivery.stockAdded = await moveRecordedStock(manager, organizationId, {
+      direction: 1,
+      before: oldItems,
+      after: newItems,
+      moves:
+        delivery.stockAdded ??
+        (await movesBeforeRecorded(manager, oldItems, {
+          table: 'inventory_deliveries',
+          id: delivery.id,
+        })),
+    });
+    await manager.update(InventoryDelivery, delivery.id, {
+      stockAdded: delivery.stockAdded,
+    });
 
     const pricingIds = new Set<string>();
     const costIds: string[] = [];
@@ -531,33 +539,24 @@ export class InventoryDeliveriesService {
       if (!item?.productId) continue;
       if (supplierId) pricingIds.add(item.productId);
     }
-    const superseded = saving
-      ? await this.productIdsSupersededByNewerCost(
-          manager,
-          organizationId,
-          saving,
-          costIds,
-        )
-      : new Set(costIds);
+    const superseded = await this.productIdsSupersededByNewerCost(
+      manager,
+      organizationId,
+      delivery,
+      costIds,
+    );
 
-    const productIds = [...new Set([...deltas.keys(), ...pricingIds])].sort();
-    for (const productId of productIds) {
-      const delta = deltas.get(productId) || 0;
-      if (delta !== 0) {
-        await adjustTrackedStock(manager, productId, delta, organizationId);
-      }
-      if (pricingIds.has(productId)) {
-        await this.syncPricing(
-          manager,
-          organizationId,
-          productId,
-          supplierId,
-          pricedItems,
-          superseded.has(productId),
-          saving?.id ?? null,
-          actor,
-        );
-      }
+    for (const productId of [...pricingIds].sort()) {
+      await this.syncPricing(
+        manager,
+        organizationId,
+        productId,
+        supplierId,
+        pricedItems,
+        superseded.has(productId),
+        delivery.id,
+        actor,
+      );
     }
   }
 

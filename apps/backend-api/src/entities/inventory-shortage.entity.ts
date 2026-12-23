@@ -31,6 +31,11 @@ export interface ShortageActivity {
   userName: string;
   action: string;
   note?: string;
+  /**
+   * Short units that a void or an exchange cancelled in this step. Below
+   * zero when voiding an exchange made them short again.
+   */
+  cancelledUnits?: number;
 }
 
 /**

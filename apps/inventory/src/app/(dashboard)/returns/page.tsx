@@ -495,6 +495,19 @@ export default function InventoryReturnsPage() {
                               <IconCheck className="h-4 w-4" />
                             </Button>
                           </>
+                        ) : r.resolvedDeliveryId ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            title="Settled by a delivery. Open that delivery to undo it."
+                            onClick={() =>
+                              router.push(
+                                `/deliveries/${r.resolvedDeliveryId}/edit`,
+                              )
+                            }
+                          >
+                            <IconPackage className="h-4 w-4" />
+                          </Button>
                         ) : (
                           <Button
                             variant="ghost"
@@ -877,7 +890,8 @@ export default function InventoryReturnsPage() {
             <AlertDialogDescription>
               It will leave the Returns list. Stock stays as it is until you
               permanently delete it from Archive, which reverses the stock
-              this return changed.
+              this return changed. Products counted since keep their counted
+              stock.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

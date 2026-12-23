@@ -24,6 +24,8 @@ export interface CreateOrderItemDto {
  */
 export interface CreateOrderDto {
   posLocalId: string;
+  /** Number printed on the receipt. The server keeps it so any register can find the sale. */
+  orderNumber?: string;
   terminalId: string;
   cashierId: string;
   /** Snapshot from the POS. Kept when the cashier account no longer exists. */
@@ -40,7 +42,7 @@ export interface CreateOrderDto {
   completedAt: Date;
   exchangeRef?: string;
   // POS-local UUID of the original order. Stable across devices/sync, unlike
-  // the POS-generated display orderNumber which the server replaces on sync.
+  // orderNumber, which the server replaces when another sale already has it.
   originalPosLocalId?: string;
   // Items being returned as part of an exchange (used to restore inventory
   // when the exchange notification wasn't already sent via /orders/{id}/exchange,

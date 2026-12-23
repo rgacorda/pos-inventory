@@ -94,6 +94,13 @@ export class OrderEntity {
   @Column({ type: 'timestamp', nullable: true })
   completedAt: Date;
 
+  /**
+   * When the sale happened by the server's clock. completedAt is the
+   * register's clock, which can be wrong. Null when that is not known.
+   */
+  @Column({ type: 'timestamptz', nullable: true })
+  soldAt: Date | null;
+
   @Column({ type: 'timestamp', nullable: true })
   syncedAt: Date;
 
@@ -112,7 +119,7 @@ export class OrderEntity {
   exchangeRef: string;
 
   @Column({ type: 'timestamp', nullable: true })
-  exchangedAt: Date;
+  exchangedAt: Date | null;
 
   @Column({ type: 'jsonb', nullable: true })
   returnedItems: {
@@ -124,6 +131,10 @@ export class OrderEntity {
     /** Unit cost copied from the original sale line. */
     unitCost?: number;
     total?: number;
+    /** On the original sale: the exchange these units came back with. */
+    exchangePosLocalId?: string;
+    /** On an exchange: units its upload put back into stock. */
+    restocked?: number;
   }[] | null;
 
   @OneToMany(() => OrderItemEntity, (item) => item.order, { cascade: true })
