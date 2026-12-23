@@ -16,7 +16,6 @@ const routeTitles: { [key: string]: string } = {
   "/reports": "Reports",
   "/deliveries": "Deliveries",
   "/expenses": "Expenses",
-  "/financials": "Financials",
   "/organization": "Organization",
   "/terminals": "Terminals",
 };

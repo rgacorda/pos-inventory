@@ -166,12 +166,12 @@ npm run dev:super-admin # Super Admin → http://localhost:3003
 - **Products Management**: Full CRUD, category filters, stock tracking, SKU/barcode, tax rates
 - **Users Management**: Full CRUD (ADMIN only), role-based filtering, status badges
 - **Orders Management**: Data table with pagination, date range filters, order details, search
-- **Reports & Analytics**: 5 comprehensive tabs
-  - Overview: Sales trends (area chart), recent orders
-  - Products: Top 10 products (ranked list + bar chart)
-  - Performance: Cashier and terminal performance tables
-  - Payments: Payment method breakdown (pie chart + list)
-  - Patterns: Hourly sales analysis, peak hours identification
+- **Reports**: Overview, Products, Stock, Financials, and Hours & staff for one date range
+  - Overview: Sales, profit, or orders per day with a moving average, compared with the period before
+  - Products: What each product earned, its margin, and what changed since the period before
+  - Stock: What to reorder, how many days of stock are left, and what has stopped selling
+  - Financials: Profit & loss, expenses, purchases, and inventory value
+  - Hours & staff: Busy hours, cashiers, terminals, and payment methods
 - **Terminals Management**: Register/manage POS terminals, sync status, manual sync trigger
 - **Organization Settings**: View/edit organization details (ADMIN only)
 
@@ -198,7 +198,7 @@ npm run dev:super-admin # Super Admin → http://localhost:3003
 - `/products` - Product catalog management
 - `/users` - User management (ADMIN only)
 - `/orders` - Order history & details
-- `/reports` - 5-tab analytics dashboard
+- `/reports` - Sales trend with moving averages, product profit, stock to reorder, profit & loss, and busy hours (`/financials` redirects here)
 - `/terminals` - Terminal management & sync
 - `/organization` - Organization settings (ADMIN only)
 

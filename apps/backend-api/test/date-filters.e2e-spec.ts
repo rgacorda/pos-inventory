@@ -190,45 +190,59 @@ suite(`date filters (e2e, server in ${process.env.TZ ?? 'local time'})`, () => {
     },
   );
 
-  it('reports the sales of the whole day', async () => {
-    const body = await read('/orders/report-analytics');
-    // Four units sold and one returned, at a cost of 10 each.
-    expect(body.summary).toMatchObject({
-      totalOrders: 4,
-      totalRevenue: 35,
-      totalProfit: 5,
-    });
-    expect(body.salesTrend).toEqual([
-      { date: '2026-12-20', revenue: 35, orders: 4 },
-    ]);
-    expect(body.topProducts[0].totalQuantity).toBe(4);
-    expect(body.summary.belowCost).toHaveLength(2);
-  });
-
   it('adds up the payments of the whole day', async () => {
     expect(await read('/payments/method-stats')).toEqual([
       { method: 'CASH', amount: 35 },
     ]);
   });
 
-  it('works out the profit of the whole day', async () => {
-    const body = await read('/financials/profit-loss');
-    expect(body).toMatchObject({
-      revenue: { ordersCount: 4, total: 35 },
-      cogs: { unitsSold: 4, unitsReturned: 1, total: 30 },
-      deliveredGoods: { deliveriesCount: 3, total: 30 },
-      operatingExpenses: { total: 15 },
-      grossProfit: 5,
-      netProfit: -10,
-    });
-    expect(body.trend.points).toEqual([
-      expect.objectContaining({
-        date: '2026-12-20',
+  it.each([day, { startDate: '2026-12-20', endDate: '2026-12-20' }])(
+    'reports the sales and profit of the whole day %j',
+    async (range) => {
+      const { current, series } = await read('/financials/report', range);
+      // Four units sold and one returned, at a cost of 10 each.
+      expect(current).toMatchObject({
+        orders: 4,
         revenue: 35,
-        cogs: 30,
-        purchases: 30,
-      }),
-    ]);
+        cogs: { unitsSold: 4, unitsReturned: 1, total: 30 },
+        purchases: { deliveriesCount: 3, total: 30 },
+        expenses: { total: 15, byType: { OTHER: 15 } },
+        grossProfit: 5,
+        netProfit: -10,
+      });
+      expect(series.points).toEqual([
+        expect.objectContaining({
+          from: '2026-12-20',
+          to: '2026-12-20',
+          revenue: 35,
+          orders: 4,
+          cogs: 30,
+          purchases: 30,
+          expenses: 15,
+        }),
+      ]);
+
+      const { products } = await read('/financials/products', range);
+      // Sold for 35 in total. The one that came back had sold for 15.
+      expect(products[0].current).toMatchObject({
+        units: 3,
+        sales: 20,
+        profit: -10,
+      });
+
+      const { hours } = await read('/financials/activity', range);
+      expect(
+        hours.map((slot: any) => [slot.weekday, slot.hour, slot.orders]).sort(),
+      ).toEqual([
+        [6, 0, 1],
+        [6, 15, 1],
+        [6, 23, 2],
+      ]);
+    },
+  );
+
+  it('lists the sales below cost of the whole day', async () => {
+    const body = await read('/financials/problems');
     expect(body.belowCost).toHaveLength(2);
     expect(body.lossOrders).toHaveLength(2);
   });

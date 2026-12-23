@@ -100,33 +100,6 @@ export function zonedTimeToUtc(
   return new Date(utc);
 }
 
-export interface BusinessMonthRange {
-  startDate: string;
-  endDate: string;
-  label: string;
-}
-
-export function currentBusinessMonthRange(
-  now = new Date(),
-  timeZone = businessTimeZone(),
-): BusinessMonthRange {
-  const { year, month } = zonedParts(now, timeZone);
-  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const start = zonedTimeToUtc(year, month, 1, 0, 0, 0, 0, timeZone);
-  const end = zonedTimeToUtc(year, month, lastDay, 23, 59, 59, 999, timeZone);
-  const label = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    month: 'long',
-    year: 'numeric',
-  }).format(start);
-
-  return {
-    startDate: start.toISOString(),
-    endDate: end.toISOString(),
-    label,
-  };
-}
-
 export interface BusinessCalendarDay {
   /** YYYY-MM-DD in the business timezone. */
   date: string;
@@ -165,7 +138,11 @@ export function businessCalendarDay(
   };
 }
 
-function isValidCalendarDate(year: number, month: number, day: number): boolean {
+function isValidCalendarDate(
+  year: number,
+  month: number,
+  day: number,
+): boolean {
   if (month < 1 || month > 12 || day < 1) return false;
   const probe = new Date(Date.UTC(year, month - 1, day));
   return (
@@ -246,164 +223,72 @@ export function parseRange(
   };
 }
 
-export type TrendBucket = 'day' | 'month';
-
-export interface TrendPoint {
-  date: string;
-  label: string;
-  revenue: number;
-  purchases: number;
-  cogs: number;
-  profit: number;
-}
-
 function pad2(value: number): string {
   return String(value).padStart(2, '0');
 }
 
-/** Ranges longer than about two months are shown by month so the trend stays readable. */
-export function chooseTrendBucket(
-  start: Date,
-  end: Date,
-  timeZone = businessTimeZone(),
-): TrendBucket {
-  const startParts = zonedParts(start, timeZone);
-  const endParts = zonedParts(end, timeZone);
-  const startDay = Date.UTC(startParts.year, startParts.month - 1, startParts.day);
-  const endDay = Date.UTC(endParts.year, endParts.month - 1, endParts.day);
-  const days = Math.round((endDay - startDay) / 86_400_000);
-  return days > 62 ? 'month' : 'day';
-}
-
-function slotLabel(date: string, bucket: TrendBucket, timeZone: string): string {
-  if (bucket === 'month' && /^\d{4}-\d{2}$/.test(date)) {
-    const [year, month] = date.split('-').map(Number);
-    return new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      month: 'short',
-      year: 'numeric',
-    }).format(zonedTimeToUtc(year, month, 1, 12, 0, 0, 0, timeZone));
-  }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    const [year, month, day] = date.split('-').map(Number);
-    return new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      month: 'short',
-      day: 'numeric',
-    }).format(zonedTimeToUtc(year, month, day, 12, 0, 0, 0, timeZone));
-  }
-  return date;
-}
-
-export function listTrendSlots(
-  start: Date,
-  end: Date,
-  bucket: TrendBucket,
-  timeZone = businessTimeZone(),
-): { date: string; label: string }[] {
-  const startParts = zonedParts(start, timeZone);
-  const endParts = zonedParts(end, timeZone);
-  const slots: { date: string; label: string }[] = [];
-
-  if (bucket === 'month') {
-    let year = startParts.year;
-    let month = startParts.month;
-    while (
-      year < endParts.year ||
-      (year === endParts.year && month <= endParts.month)
-    ) {
-      const date = `${year}-${pad2(month)}`;
-      slots.push({ date, label: slotLabel(date, bucket, timeZone) });
-      month += 1;
-      if (month > 12) {
-        month = 1;
-        year += 1;
-      }
-      if (slots.length > 120) break;
-    }
-    return slots;
-  }
-
-  let year = startParts.year;
-  let month = startParts.month;
-  let day = startParts.day;
-  const endKey = `${endParts.year}-${pad2(endParts.month)}-${pad2(endParts.day)}`;
-  while (slots.length <= 400) {
-    const date = `${year}-${pad2(month)}-${pad2(day)}`;
-    slots.push({ date, label: slotLabel(date, bucket, timeZone) });
-    if (date === endKey) break;
-    const next = zonedParts(
-      new Date(
-        zonedTimeToUtc(year, month, day, 12, 0, 0, 0, timeZone).getTime() +
-          24 * 60 * 60 * 1000,
-      ),
-      timeZone,
-    );
-    if (next.year === year && next.month === month && next.day === day) break;
-    year = next.year;
-    month = next.month;
-    day = next.day;
-  }
-  return slots;
-}
-
-function rollupDays(
-  days: Record<string, number>,
-  bucket: TrendBucket,
-): Record<string, number> {
-  const totals: Record<string, number> = {};
-  for (const [day, amount] of Object.entries(days)) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
-    const key = bucket === 'month' ? day.slice(0, 7) : day;
-    totals[key] = (totals[key] ?? 0) + (Number.isFinite(amount) ? amount : 0);
-  }
-  return totals;
+export interface ReportWindow {
+  start: Date;
+  /** The end of the period, or now when the period is still running. */
+  end: Date;
+  /** Calendar days from start to end, counting both. */
+  days: number;
+  /** The same length of time just before the period. */
+  previousStart: Date;
+  previousEnd: Date;
 }
 
 /**
- * Builds one point per day or month in the range, including quiet periods,
- * so a line can show whether purchases and revenue are growing.
+ * The period and the one it is compared with. A period that is still running
+ * is cut off at this moment, and the one before it at the same time of day, so
+ * half of today is not compared with a whole day.
  */
-export function assembleTrend(
-  start: Date,
-  end: Date,
-  revenueByDay: Record<string, number>,
-  purchasesByDay: Record<string, number>,
-  cogsByDay: Record<string, number> = {},
+export function reportWindow(
+  period: { startDate: string; endDate: string },
+  now = new Date(),
   timeZone = businessTimeZone(),
-): { bucket: TrendBucket; points: TrendPoint[] } {
-  const bucket = chooseTrendBucket(start, end, timeZone);
-  const slots = listTrendSlots(start, end, bucket, timeZone);
-  const revenue = rollupDays(revenueByDay, bucket);
-  const purchases = rollupDays(purchasesByDay, bucket);
-  const cogs = rollupDays(cogsByDay, bucket);
-  const known = new Set(slots.map((slot) => slot.date));
+): ReportWindow {
+  const start = new Date(period.startDate);
+  const end = new Date(
+    Math.max(
+      start.getTime(),
+      Math.min(new Date(period.endDate).getTime(), now.getTime()),
+    ),
+  );
+  const days =
+    dayNumber(businessCalendarDay(end, 0, timeZone).date) -
+    dayNumber(businessCalendarDay(start, 0, timeZone).date) +
+    1;
+  return {
+    start,
+    end,
+    days,
+    previousStart: shiftDays(start, -days, timeZone),
+    previousEnd: shiftDays(end, -days, timeZone),
+  };
+}
 
-  for (const key of [
-    ...Object.keys(revenue),
-    ...Object.keys(purchases),
-    ...Object.keys(cogs),
-  ]) {
-    if (known.has(key)) continue;
-    known.add(key);
-    slots.push({ date: key, label: slotLabel(key, bucket, timeZone) });
-  }
-  slots.sort((a, b) => a.date.localeCompare(b.date));
+/** The same time of day, this many calendar days away. */
+export function shiftDays(date: Date, days: number, timeZone: string): Date {
+  const parts = zonedParts(date, timeZone);
+  return zonedTimeToUtc(
+    parts.year,
+    parts.month,
+    parts.day + days,
+    parts.hour,
+    parts.minute,
+    parts.second,
+    date.getUTCMilliseconds(),
+    timeZone,
+  );
+}
 
-  const round = (amount: number) => Math.round(amount * 100) / 100;
-  const points = slots.map((slot) => {
-    const revenueAmount = round(revenue[slot.date] ?? 0);
-    const purchaseAmount = round(purchases[slot.date] ?? 0);
-    const cogsAmount = round(cogs[slot.date] ?? 0);
-    return {
-      date: slot.date,
-      label: slot.label,
-      revenue: revenueAmount,
-      purchases: purchaseAmount,
-      cogs: cogsAmount,
-      profit: round(revenueAmount - cogsAmount),
-    };
-  });
+/** Days since 1970 for a YYYY-MM-DD date, so dates can be counted. */
+export function dayNumber(date: string): number {
+  return Math.round(Date.parse(`${date}T00:00:00Z`) / 86_400_000);
+}
 
-  return { bucket, points };
+/** The YYYY-MM-DD date for a day number. */
+export function dayDate(day: number): string {
+  return new Date(day * 86_400_000).toISOString().slice(0, 10);
 }

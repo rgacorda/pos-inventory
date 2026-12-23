@@ -1,9 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import {
-  assembleTrend,
   businessCalendarDay,
-  currentBusinessMonthRange,
   parseRange,
+  reportWindow,
   zonedTimeToUtc,
 } from './financials.range';
 
@@ -44,16 +43,6 @@ describe('financials date range', () => {
     );
   });
 
-  it('uses the Manila calendar month even when the server clock is still on the previous UTC day', () => {
-    // 00:30 on 1 Dec 2026 in Manila is still 30 Nov in UTC.
-    const now = new Date('2026-11-30T16:30:00.000Z');
-    const month = currentBusinessMonthRange(now, MANILA);
-
-    expect(month.label).toBe('December 2026');
-    expect(month.startDate).toBe('2026-11-30T16:00:00.000Z');
-    expect(month.endDate).toBe('2026-12-31T15:59:59.999Z');
-  });
-
   it('includes the whole selected day when the end instant is Manila midnight', () => {
     // A date picker in Manila sets 30 Nov 00:00, which serializes to the previous UTC evening.
     const range = parseRange(
@@ -88,62 +77,42 @@ describe('financials date range', () => {
     );
   });
 
-  it('groups a three-month span by month and keeps quiet months', () => {
-    const trend = assembleTrend(
-      new Date('2026-08-10T16:00:00.000Z'),
-      new Date('2026-11-11T15:59:59.999Z'),
-      {
-        '2026-08-15': 100,
-        '2026-09-02': 40.5,
-        '2026-09-03': 9.5,
-      },
-      {
-        '2026-08-20': 70,
-        '2026-11-02': 20,
-      },
-      {
-        '2026-08-16': 40,
-        '2026-09-02': 10,
-      },
+  it('compares a finished period with the same number of days before it', () => {
+    const window = reportWindow(
+      parseRange('2026-11-01', '2026-11-30', MANILA),
+      new Date('2026-12-23T04:00:00.000Z'),
       MANILA,
     );
-
-    expect(trend.bucket).toBe('month');
-    expect(trend.points.map((point) => point.date)).toEqual([
-      '2026-08',
-      '2026-09',
-      '2026-10',
-      '2026-11',
-    ]);
-    expect(trend.points.map((point) => point.revenue)).toEqual([100, 50, 0, 0]);
-    expect(trend.points.map((point) => point.purchases)).toEqual([70, 0, 0, 20]);
-    expect(trend.points.map((point) => point.cogs)).toEqual([40, 10, 0, 0]);
-    expect(trend.points.map((point) => point.profit)).toEqual([60, 40, 0, 0]);
-    expect(trend.points[0].label).toBe('Aug 2026');
+    expect(window.days).toBe(30);
+    expect(window.end.toISOString()).toBe('2026-11-30T15:59:59.999Z');
+    // 2 October 00:00 to 31 October 23:59 in Manila.
+    expect(window.previousStart.toISOString()).toBe('2026-10-01T16:00:00.000Z');
+    expect(window.previousEnd.toISOString()).toBe('2026-10-31T15:59:59.999Z');
   });
 
-  it('uses one point per day for a short period and fills days with no activity', () => {
-    const trend = assembleTrend(
-      new Date('2026-10-31T16:00:00.000Z'),
-      new Date('2026-11-03T15:59:59.999Z'),
-      { '2026-11-01': 25 },
-      { '2026-11-03': 10 },
-      { '2026-11-03': 10 },
+  it('stops a running period now, and the one before it at the same time of day', () => {
+    // Noon on 23 December in Manila.
+    const now = new Date('2026-12-23T04:00:00.000Z');
+    const window = reportWindow(
+      parseRange('2026-12-17', '2026-12-23', MANILA),
+      now,
       MANILA,
     );
+    expect(window.days).toBe(7);
+    expect(window.end).toEqual(now);
+    expect(window.previousStart.toISOString()).toBe('2026-12-09T16:00:00.000Z');
+    expect(window.previousEnd.toISOString()).toBe('2026-12-16T04:00:00.000Z');
+  });
 
-    expect(trend.bucket).toBe('day');
-    expect(trend.points.map((point) => point.date)).toEqual([
-      '2026-11-01',
-      '2026-11-02',
-      '2026-11-03',
-    ]);
-    expect(trend.points[1]).toMatchObject({
-      revenue: 0,
-      purchases: 0,
-      profit: 0,
-    });
-    expect(trend.points[2].profit).toBe(-10);
+  it('counts days across a clock change', () => {
+    const window = reportWindow(
+      parseRange('2026-03-08', '2026-03-14', 'America/New_York'),
+      new Date('2026-12-23T04:00:00.000Z'),
+      'America/New_York',
+    );
+    expect(window.days).toBe(7);
+    // Midnight on 1 March, before the clocks went forward.
+    expect(window.previousStart.toISOString()).toBe('2026-03-01T05:00:00.000Z');
   });
 
   it('rejects a missing or unparseable date', () => {

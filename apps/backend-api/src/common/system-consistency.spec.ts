@@ -207,17 +207,14 @@ describe('system consistency', () => {
       expect(FROZEN_RETURN_UNIT_COST_SQL).not.toContain('products');
     });
 
-    it('uses that same list in financials, and the shared SQL in the other reports', () => {
-      const expected = SALE_STATUS_SQL.replace(/\s/g, '');
+    it('uses that same list in the reports and on the dashboard', () => {
       const financials = source('../modules/financials/financials.service.ts');
       const dashboard = source('../modules/orders/dashboard-stats.ts');
-      const orders = source('../modules/orders/orders.service.ts');
 
-      expect(financials).toContain('const REVENUE_STATUSES = SALE_STATUSES');
-      expect(statusLists(financials)).toEqual([expected]);
-      expect(dashboard).toContain('SALE_STATUS_SQL');
-      expect(orders).toContain('SALE_STATUS_SQL');
-      for (const src of [financials, dashboard, orders]) {
+      for (const src of [financials, dashboard]) {
+        expect(new Set(statusLists(src))).toEqual(
+          new Set(['${SALE_STATUS_SQL}']),
+        );
         expect(src).toContain('manual-%');
         expect(src).toContain('FROZEN_RETURN_UNIT_COST_SQL');
         expect(src).toContain("<> 'VOID'");
@@ -227,7 +224,7 @@ describe('system consistency', () => {
     it('does not treat a stored zero cost as a missing cost', () => {
       const financials = source('../modules/financials/financials.service.ts');
       expect(financials).toContain('WHEN i."unitCost" IS NULL THEN 1');
-      expect(financials).not.toContain('i."unitCost" = 0 THEN 1');
+      expect(financials).not.toMatch(/i\."unitCost" = 0 THEN/);
     });
   });
 

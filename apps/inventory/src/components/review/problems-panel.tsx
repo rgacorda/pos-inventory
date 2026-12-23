@@ -55,10 +55,10 @@ export function ProblemsPanel() {
         const to = endOfDay(endDate);
         const rangeStart = (from <= to ? from : startOfDay(endDate)).toISOString();
         const rangeEnd = (from <= to ? to : endOfDay(startDate)).toISOString();
-        const analytics = await apiClient.getReportAnalytics(rangeStart, rangeEnd);
+        const problems = await apiClient.getSaleProblems(rangeStart, rangeEnd);
         if (cancelled) return;
-        setLines(analytics.summary?.belowCost ?? []);
-        setOrders(analytics.summary?.lossOrders ?? []);
+        setLines(problems.belowCost ?? []);
+        setOrders(problems.lossOrders ?? []);
       } catch (error) {
         if (!cancelled) {
           showErrorFromException(error, ERROR_MESSAGES.LOAD_FAILED("problems"));

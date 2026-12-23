@@ -67,15 +67,6 @@ export class OrdersController {
     return this.ordersService.getDashboardStats(user);
   }
 
-  @Get('report-analytics')
-  async getReportAnalytics(
-    @CurrentUser() user: any,
-    @Query('startDate') startDate: string,
-    @Query('endDate') endDate: string,
-  ) {
-    return this.ordersService.getReportAnalytics(user, startDate, endDate);
-  }
-
   @Get('manual-items')
   async getManualItems(@CurrentUser() user: any) {
     return this.ordersService.getManualItems(user);

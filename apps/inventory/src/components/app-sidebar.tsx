@@ -15,7 +15,6 @@ import {
   IconTruck,
   IconTruckReturn,
   IconReceipt,
-  IconReportMoney,
   IconEdit,
   IconBuildingStore,
   IconStar,
@@ -51,6 +50,12 @@ const data = {
           title: "Dashboard",
           url: "/",
           icon: IconDashboard,
+          excludedRoles: ["MANAGER"], // Hide from MANAGER role
+        },
+        {
+          title: "Reports",
+          url: "/reports",
+          icon: IconChartBar,
           excludedRoles: ["MANAGER"], // Hide from MANAGER role
         },
       ],
@@ -115,12 +120,6 @@ const data = {
           icon: IconReceipt,
           excludedRoles: ["MANAGER"], // Hide from MANAGER role
         },
-        {
-          title: "Financials",
-          url: "/financials",
-          icon: IconReportMoney,
-          excludedRoles: ["MANAGER"], // Hide from MANAGER role
-        },
       ],
     },
     {
@@ -146,17 +145,6 @@ const data = {
           title: "Terminals",
           url: "/terminals",
           icon: IconDeviceDesktop,
-        },
-      ],
-    },
-    {
-      groupLabel: "Analytics",
-      items: [
-        {
-          title: "Reports",
-          url: "/reports",
-          icon: IconChartBar,
-          excludedRoles: ["MANAGER"], // Hide from MANAGER role
         },
       ],
     },

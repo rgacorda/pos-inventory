@@ -23,7 +23,7 @@ Added proper error handling for foreign key constraint violations in:
 
 ### 3. Updated Frontend Files
 
-#### Inventory App (11 files)
+#### Inventory App (12 files)
 - ✅ `app/(dashboard)/products/page.tsx`
 - ✅ `app/(dashboard)/users/page.tsx`
 - ✅ `app/(dashboard)/terminals/page.tsx`
@@ -33,7 +33,6 @@ Added proper error handling for foreign key constraint violations in:
 - ✅ `app/(dashboard)/expenses/page.tsx`
 - ✅ `app/(dashboard)/reports/page.tsx`
 - ✅ `app/(dashboard)/organization/page.tsx`
-- ✅ `app/(dashboard)/financials/page.tsx`
 - ✅ `app/(dashboard)/page.tsx` (dashboard)
 - ✅ `app/(dashboard)/orders/page.tsx`
 - ✅ `components/change-password-dialog.tsx`

@@ -7,6 +7,11 @@ import type {
 } from "@pos/shared-utils";
 import axios, { AxiosInstance } from "axios";
 import type { AuthResponseDto, LoginDto } from "@pos/shared-types";
+import type {
+  ActivityReport,
+  BusinessReport,
+  ProductReport,
+} from "@/lib/reports";
 
 const AUTH_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 
@@ -444,13 +449,6 @@ class APIClient {
 
   async getDashboardStats() {
     const response = await this.client.get("/orders/dashboard-stats");
-    return response.data;
-  }
-
-  async getReportAnalytics(startDate: string, endDate: string) {
-    const response = await this.client.get("/orders/report-analytics", {
-      params: { startDate, endDate },
-    });
     return response.data;
   }
 
@@ -895,16 +893,41 @@ class APIClient {
     return response.data;
   }
 
-  // Financials API
-  async getProfitLoss(startDate: string, endDate: string) {
-    const response = await this.client.get("/financials/profit-loss", {
+  // Reports API. Days are YYYY-MM-DD in the shop's time zone.
+  async getBusinessReport(
+    startDate: string,
+    endDate: string,
+  ): Promise<BusinessReport> {
+    const response = await this.client.get("/financials/report", {
       params: { startDate, endDate },
     });
     return response.data;
   }
 
-  async getFinancialSummary() {
-    const response = await this.client.get("/financials/summary");
+  async getProductReport(
+    startDate: string,
+    endDate: string,
+  ): Promise<ProductReport> {
+    const response = await this.client.get("/financials/products", {
+      params: { startDate, endDate },
+    });
+    return response.data;
+  }
+
+  async getActivityReport(
+    startDate: string,
+    endDate: string,
+  ): Promise<ActivityReport> {
+    const response = await this.client.get("/financials/activity", {
+      params: { startDate, endDate },
+    });
+    return response.data;
+  }
+
+  async getSaleProblems(startDate: string, endDate: string) {
+    const response = await this.client.get("/financials/problems", {
+      params: { startDate, endDate },
+    });
     return response.data;
   }
 

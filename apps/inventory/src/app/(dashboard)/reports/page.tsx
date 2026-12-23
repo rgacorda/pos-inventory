@@ -1,9 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { IconDownload } from "@tabler/icons-react";
+import { ActivityTab } from "@/components/reports/activity-tab";
+import { FinancialsTab } from "@/components/reports/financials-tab";
+import { OverviewTab } from "@/components/reports/overview-tab";
+import { ProductsTab } from "@/components/reports/products-tab";
+import {
+  defaultRange,
+  ReportRangePicker,
+  type ReportRange,
+} from "@/components/reports/report-range";
+import { StockTab } from "@/components/reports/stock-tab";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
@@ -11,929 +21,254 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import { Calendar as CalendarComponent } from "@/components/ui/calendar";
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  Cell,
-  Pie,
-  PieChart,
-  Legend,
-} from "recharts";
 import { apiClient } from "@/lib/api-client";
 import {
-  Download,
-  Calendar,
-  TrendingUp,
-  DollarSign,
-  ShoppingCart,
-  Package,
-  Users,
-  Monitor,
-  CreditCard,
-  Clock,
-  FileText,
-} from "lucide-react";
+  reportCsv,
+  type ActivityReport,
+  type BusinessReport,
+  type ProductReport,
+  type ReportTab,
+} from "@/lib/reports";
 import {
-  showSuccessToast,
-  showErrorFromException,
-  SUCCESS_MESSAGES,
   ERROR_MESSAGES,
+  showErrorFromException,
+  showSuccessToast,
+  SUCCESS_MESSAGES,
 } from "@/lib/toast-utils";
-import { format, parseISO, startOfDay, endOfDay } from "date-fns";
+import { cn } from "@/lib/utils";
+
+const TABS: Record<ReportTab, string> = {
+  overview: "Overview",
+  products: "Products",
+  stock: "Stock",
+  financials: "Financials",
+  activity: "Hours & staff",
+};
+
+interface ActivityData {
+  range: ReportRange;
+  activity: ActivityReport;
+  payments: Array<{ method: string; amount: number }>;
+}
+
+function tabFromLocation(): ReportTab {
+  const requested = new URLSearchParams(window.location.search).get("tab");
+  return requested && requested in TABS ? (requested as ReportTab) : "overview";
+}
 
 export default function ReportsPage() {
   const router = useRouter();
+  const [ready, setReady] = useState(false);
+  const [tab, setTab] = useState<ReportTab>("overview");
+  const [range, setRange] = useState<ReportRange>(defaultRange);
+  const [data, setData] = useState<{
+    report: BusinessReport;
+    stock: ProductReport;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState("overview");
-  const [startDate, setStartDate] = useState<Date>(
-    new Date(new Date().setDate(new Date().getDate() - 30)),
-  );
-  const [endDate, setEndDate] = useState<Date>(new Date());
-  const [stats, setStats] = useState({
-    totalRevenue: 0,
-    totalOrders: 0,
-    averageOrderValue: 0,
-    totalProducts: 0,
-    totalProfit: 0,
-  });
-  const [topProducts, setTopProducts] = useState<any[]>([]);
-  const [recentOrders, setRecentOrders] = useState<any[]>([]);
-  const [salesTrend, setSalesTrend] = useState<any[]>([]);
-  const [cashierPerformance, setCashierPerformance] = useState<any[]>([]);
-  const [terminalPerformance, setTerminalPerformance] = useState<any[]>([]);
-  const [paymentMethods, setPaymentMethods] = useState<any[]>([]);
-  const [hourlySales, setHourlySales] = useState<any[]>([]);
+  const [failed, setFailed] = useState(false);
+  const [activity, setActivity] = useState<ActivityData | null>(null);
+  const [activityFailed, setActivityFailed] = useState(false);
+  const requestSeq = useRef(0);
+  const activitySeq = useRef(0);
 
-  // Products tab UI state
-  const [productSearch, setProductSearch] = useState("");
-  const [productPage, setProductPage] = useState(1);
-  const PRODUCTS_PER_PAGE = 25;
-  const [chartTopN, setChartTopN] = useState(20);
-
-  // Redirect MANAGER users
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const user = localStorage.getItem("user");
-      if (user) {
-        const userData = JSON.parse(user);
-        if (userData.role === "MANAGER") {
-          router.push("/products");
-          return;
-        }
+    try {
+      const user = JSON.parse(localStorage.getItem("user") || "null");
+      if (user?.role === "MANAGER") {
+        router.push("/products");
+        return;
       }
+    } catch {
+      // A corrupt session should not blank the page.
     }
+    setTab(tabFromLocation());
+    setReady(true);
   }, [router]);
 
-  useEffect(() => {
-    loadReportData();
-  }, [startDate, endDate]);
-
-  const loadReportData = async () => {
+  const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     try {
-      const rangeStart = startOfDay(startDate).toISOString();
-      const rangeEnd = endOfDay(endDate).toISOString();
-
-      // Two parallel requests replace three unbounded full-table fetches.
-      // All filtering and aggregation now happens in SQL on the server.
-      const [analyticsData, paymentMethodsData] = await Promise.all([
-        apiClient.getReportAnalytics(rangeStart, rangeEnd),
-        apiClient.getPaymentMethodStats(rangeStart, rangeEnd),
+      const [report, stock] = await Promise.all([
+        apiClient.getBusinessReport(range.from, range.to),
+        apiClient.getProductReport(range.from, range.to),
       ]);
-
-      setStats({
-        totalRevenue: analyticsData.summary.totalRevenue,
-        totalOrders: analyticsData.summary.totalOrders,
-        averageOrderValue: analyticsData.summary.averageOrderValue,
-        totalProducts: analyticsData.summary.totalProducts,
-        totalProfit: analyticsData.summary.totalProfit,
-      });
-
-      // Map to the shape expected by the display components
-      setTopProducts(
-        analyticsData.topProducts.map((p: any) => ({
-          product: { name: p.name, sku: p.sku },
-          totalQuantity: p.totalQuantity,
-          totalRevenue: p.totalRevenue,
-        })),
-      );
-
-      // Wrap itemCount so CSV export can read order.items?.length
-      setRecentOrders(
-        analyticsData.recentOrders.map((o: any) => ({
-          id: o.id,
-          createdAt: o.createdAt,
-          totalAmount: o.totalAmount,
-          status: o.status,
-          items: Array(o.itemCount),
-        })),
-      );
-
-      setSalesTrend(
-        analyticsData.salesTrend.map((d: any) => ({
-          date: format(parseISO(d.date), "MMM dd"),
-          revenue: Math.round(d.revenue * 100) / 100,
-          orders: d.orders,
-        })),
-      );
-
-      setCashierPerformance(analyticsData.cashierPerformance);
-      setTerminalPerformance(analyticsData.terminalPerformance);
-      setHourlySales(analyticsData.hourlySales);
-
-      setPaymentMethods(
-        paymentMethodsData.map((m: any) => ({
-          method: m.method.charAt(0) + m.method.slice(1).toLowerCase(),
-          amount: Math.round(m.amount * 100) / 100,
-        })),
-      );
+      if (seq !== requestSeq.current) return;
+      setData({ report, stock });
+      setFailed(false);
     } catch (error) {
-      showErrorFromException(error, ERROR_MESSAGES.LOAD_FAILED("report data"));
+      if (seq !== requestSeq.current) return;
+      // Figures for the dates chosen before would look like the new ones.
+      setData(null);
+      setFailed(true);
+      showErrorFromException(error, ERROR_MESSAGES.LOAD_FAILED("reports"));
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
+  }, [range]);
+
+  useEffect(() => {
+    if (ready) void load();
+  }, [ready, load]);
+
+  // Only read when its tab is open.
+  const loadActivity = useCallback(async () => {
+    const seq = ++activitySeq.current;
+    setActivityFailed(false);
+    try {
+      const report = await apiClient.getActivityReport(range.from, range.to);
+      const payments = await apiClient.getPaymentMethodStats(
+        report.period.startDate,
+        report.period.endDate,
+      );
+      if (seq !== activitySeq.current) return;
+      setActivity({ range, activity: report, payments });
+    } catch (error) {
+      if (seq !== activitySeq.current) return;
+      setActivity(null);
+      setActivityFailed(true);
+      showErrorFromException(error, ERROR_MESSAGES.LOAD_FAILED("reports"));
+    }
+  }, [range]);
+
+  const activityStale = activity?.range !== range;
+  useEffect(() => {
+    if (ready && tab === "activity" && activityStale) void loadActivity();
+  }, [ready, tab, activityStale, loadActivity]);
+
+  const openTab = (next: ReportTab) => {
+    setTab(next);
+    window.history.replaceState(null, "", `/reports?tab=${next}`);
+    window.scrollTo({ top: 0 });
   };
 
-  const exportToCSV = () => {
+  const exportCsv = () => {
+    if (!data) return;
     try {
-      let csvContent = "";
-
-      // Add report header
-      csvContent += `Sales Report\n`;
-      csvContent += `Period: ${format(startDate, "yyyy-MM-dd")} to ${format(endDate, "yyyy-MM-dd")}\n`;
-      csvContent += `Generated: ${new Date().toLocaleString()}\n\n`;
-
-      // Add summary stats
-      csvContent += `Summary Statistics\n`;
-      csvContent += `Total Revenue,₱${stats.totalRevenue.toFixed(2)}\n`;
-      csvContent += `Total Orders,${stats.totalOrders}\n`;
-      csvContent += `Average Order Value,₱${stats.averageOrderValue.toFixed(2)}\n`;
-      csvContent += `Total Profit,₱${stats.totalProfit.toFixed(2)}\n\n`;
-
-      // Add top products
-      csvContent += `Top Selling Products\n`;
-      csvContent += `Rank,Product,SKU,Units Sold,Revenue\n`;
-      topProducts.forEach((item: any, index: number) => {
-        csvContent += `${index + 1},${item.product?.name || "Unknown"},${item.product?.sku || "N/A"},${item.totalQuantity},₱${item.totalRevenue.toFixed(2)}\n`;
+      // The mark at the start makes Excel read ñ and other letters correctly.
+      const blob = new Blob(["\uFEFF", reportCsv(data.report, data.stock)], {
+        type: "text/csv;charset=utf-8",
       });
-      csvContent += `\n`;
-
-      // Add cashier performance
-      if (cashierPerformance.length > 0) {
-        csvContent += `Cashier Performance\n`;
-        csvContent += `Cashier,Orders,Revenue\n`;
-        cashierPerformance.forEach((cashier: any) => {
-          csvContent += `${cashier.name},${cashier.orders},₱${cashier.revenue.toFixed(2)}\n`;
-        });
-        csvContent += `\n`;
-      }
-
-      // Add terminal performance
-      if (terminalPerformance.length > 0) {
-        csvContent += `Terminal Performance\n`;
-        csvContent += `Terminal,Orders,Revenue\n`;
-        terminalPerformance.forEach((terminal: any) => {
-          csvContent += `${terminal.name},${terminal.orders},₱${terminal.revenue.toFixed(2)}\n`;
-        });
-        csvContent += `\n`;
-      }
-
-      // Add recent orders
-      csvContent += `Recent Orders\n`;
-      csvContent += `Date,Order ID,Items,Total,Status\n`;
-      recentOrders.forEach((order) => {
-        csvContent += `${new Date(order.createdAt).toLocaleDateString()},${order.id},${order.items?.length || 0},₱${Number(order.totalAmount || 0).toFixed(2)},${order.status}\n`;
-      });
-
-      const blob = new Blob([csvContent], { type: "text/csv" });
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `comprehensive-sales-report-${format(startDate, "yyyy-MM-dd")}-to-${format(endDate, "yyyy-MM-dd")}.csv`;
-      a.click();
-      window.URL.revokeObjectURL(url);
-
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const { startDay, endDay } = data.report.period;
+      link.href = url;
+      link.download = `report-${startDay}-to-${endDay}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
       showSuccessToast(SUCCESS_MESSAGES.EXPORTED("Report"));
     } catch (error) {
       showErrorFromException(error, ERROR_MESSAGES.EXPORT_FAILED("report"));
     }
   };
 
+  const updating =
+    loading || (tab === "activity" && activityStale && !activityFailed);
+
   return (
-    <div className="px-4 lg:px-6 space-y-6">
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle>Sales Reports & Analytics</CardTitle>
-              <CardDescription>
-                Comprehensive insights for your business
-              </CardDescription>
-            </div>
-            <div className="flex gap-2">
-              <Button
-                onClick={exportToCSV}
-                disabled={loading || stats.totalOrders === 0}
-                variant="outline"
-              >
-                <FileText className="mr-2 h-4 w-4" />
-                Export CSV
-              </Button>
-            </div>
-          </div>
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-wrap sm:gap-4 pt-4">
-            <Calendar className="h-5 w-5 text-muted-foreground hidden sm:block" />
-            {/* Quick range buttons */}
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  const today = new Date();
-                  setStartDate(startOfDay(today));
-                  setEndDate(today);
-                }}
-              >
-                Today
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  const now = new Date();
-                  const weekAgo = new Date();
-                  weekAgo.setDate(now.getDate() - 6);
-                  setStartDate(startOfDay(weekAgo));
-                  setEndDate(now);
-                }}
-              >
-                Weekly
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  const now = new Date();
-                  const monthAgo = new Date();
-                  monthAgo.setDate(now.getDate() - 29);
-                  setStartDate(startOfDay(monthAgo));
-                  setEndDate(now);
-                }}
-              >
-                Monthly
-              </Button>
-            </div>
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="outline"
-                  className="w-full sm:w-auto justify-start"
-                >
-                  {format(startDate, "PPP")}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-auto p-0">
-                <CalendarComponent
-                  mode="single"
-                  selected={startDate}
-                  onSelect={(date) => date && setStartDate(startOfDay(date))}
-                />
-              </PopoverContent>
-            </Popover>
-            <span className="hidden sm:inline">to</span>
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="outline"
-                  className="w-full sm:w-auto justify-start"
-                >
-                  {format(endDate, "PPP")}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-auto p-0">
-                <CalendarComponent
-                  mode="single"
-                  selected={endDate}
-                  onSelect={(date) => date && setEndDate(endOfDay(date))}
-                />
-              </PopoverContent>
-            </Popover>
-            <Button onClick={loadReportData} disabled={loading}>
-              Apply
-            </Button>
-          </div>
-        </CardHeader>
-      </Card>
-
-      {loading ? (
-        <div className="flex items-center justify-center py-12">
-          <div className="text-muted-foreground">Loading reports...</div>
+    <div className="space-y-5 px-4 lg:px-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold sm:text-3xl">Reports</h1>
+          <p className="mt-1 text-muted-foreground">
+            Sales, products, stock, and profit in one place
+          </p>
         </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={exportCsv}
+          disabled={!data || loading}
+        >
+          <IconDownload />
+          Export CSV
+        </Button>
+      </div>
+
+      {/* Not on the server, whose clock can be on another day. */}
+      {ready ? (
+        <ReportRangePicker value={range} onChange={setRange} />
       ) : (
-        <>
-          {/* Stats Cards */}
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                <CardTitle className="text-sm font-medium">
-                  Total Revenue
-                </CardTitle>
-                <DollarSign className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">
-                  ₱{Number(stats.totalRevenue || 0).toFixed(2)}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  For selected period
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                <CardTitle className="text-sm font-medium">
-                  Total Profit
-                </CardTitle>
-                <TrendingUp className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">
-                  ₱{Number(stats.totalProfit || 0).toFixed(2)}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Revenue minus cost of goods
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                <CardTitle className="text-sm font-medium">
-                  Total Orders
-                </CardTitle>
-                <ShoppingCart className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">{stats.totalOrders}</div>
-                <p className="text-xs text-muted-foreground">
-                  Avg: ₱{Number(stats.averageOrderValue || 0).toFixed(2)}
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                <CardTitle className="text-sm font-medium">Products</CardTitle>
-                <Package className="h-4 w-4 text-muted-foreground" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">{stats.totalProducts}</div>
-                <p className="text-xs text-muted-foreground">Sold in period</p>
-              </CardContent>
-            </Card>
-          </div>
-
-          <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <div className="overflow-x-auto">
-              <TabsList className="grid w-full grid-cols-5 min-w-[480px]">
-                <TabsTrigger value="overview">Overview</TabsTrigger>
-                <TabsTrigger value="products">Products</TabsTrigger>
-                <TabsTrigger value="performance">Performance</TabsTrigger>
-                <TabsTrigger value="payments">Payments</TabsTrigger>
-                <TabsTrigger value="patterns">Patterns</TabsTrigger>
-              </TabsList>
-            </div>
-
-            {/* Overview Tab */}
-            <TabsContent value="overview" className="space-y-4">
-              {/* Sales Trend Chart */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Sales Trend</CardTitle>
-                  <CardDescription>
-                    Daily revenue and order count
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {salesTrend.length === 0 ? (
-                    <p className="text-center text-muted-foreground py-8">
-                      No sales data for selected period
-                    </p>
-                  ) : (
-                    <ResponsiveContainer width="100%" height={300}>
-                      <AreaChart data={salesTrend}>
-                        <defs>
-                          <linearGradient
-                            id="colorRevenue"
-                            x1="0"
-                            y1="0"
-                            x2="0"
-                            y2="1"
-                          >
-                            <stop
-                              offset="5%"
-                              stopColor="hsl(var(--primary))"
-                              stopOpacity={0.8}
-                            />
-                            <stop
-                              offset="95%"
-                              stopColor="hsl(var(--primary))"
-                              stopOpacity={0}
-                            />
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="date" />
-                        <YAxis />
-                        <Tooltip />
-                        <Area
-                          type="monotone"
-                          dataKey="revenue"
-                          stroke="hsl(var(--primary))"
-                          fillOpacity={1}
-                          fill="url(#colorRevenue)"
-                        />
-                      </AreaChart>
-                    </ResponsiveContainer>
-                  )}
-                </CardContent>
-              </Card>
-
-            </TabsContent>
-
-            {/* Products Tab */}
-            <TabsContent value="products" className="space-y-4">
-              <Card>
-                <CardHeader>
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                      <CardTitle>Top Selling Products</CardTitle>
-                      <CardDescription>
-                        Best performers by revenue —{" "}
-                        {topProducts.length} product
-                        {topProducts.length !== 1 ? "s" : ""} sold in period
-                      </CardDescription>
-                    </div>
-                    <Input
-                      placeholder="Search by name or SKU…"
-                      value={productSearch}
-                      onChange={(e) => {
-                        setProductSearch(e.target.value);
-                        setProductPage(1);
-                      }}
-                      className="w-full sm:w-64"
-                    />
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  {topProducts.length === 0 ? (
-                    <p className="text-center text-muted-foreground py-8">
-                      No sales data for selected period
-                    </p>
-                  ) : (() => {
-                      const filtered = topProducts.filter((item: any) => {
-                        if (!productSearch) return true;
-                        const q = productSearch.toLowerCase();
-                        return (
-                          item.product?.name?.toLowerCase().includes(q) ||
-                          item.product?.sku?.toLowerCase().includes(q)
-                        );
-                      });
-                      const totalPages = Math.max(
-                        1,
-                        Math.ceil(filtered.length / PRODUCTS_PER_PAGE),
-                      );
-                      const safePage = Math.min(productPage, totalPages);
-                      const pageItems = filtered.slice(
-                        (safePage - 1) * PRODUCTS_PER_PAGE,
-                        safePage * PRODUCTS_PER_PAGE,
-                      );
-                      const globalOffset = (safePage - 1) * PRODUCTS_PER_PAGE;
-
-                      return (
-                        <>
-                          <Table>
-                            <TableHeader>
-                              <TableRow>
-                                <TableHead className="w-12">Rank</TableHead>
-                                <TableHead>Product</TableHead>
-                                <TableHead>SKU</TableHead>
-                                <TableHead className="text-right">
-                                  Units Sold
-                                </TableHead>
-                                <TableHead className="text-right">
-                                  Revenue
-                                </TableHead>
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {pageItems.map((item: any, i: number) => {
-                                const rank = globalOffset + i;
-                                return (
-                                  <TableRow key={rank}>
-                                    <TableCell>
-                                      <Badge
-                                        variant={
-                                          rank === 0
-                                            ? "default"
-                                            : rank <= 2
-                                              ? "secondary"
-                                              : "outline"
-                                        }
-                                      >
-                                        #{rank + 1}
-                                      </Badge>
-                                    </TableCell>
-                                    <TableCell className="font-medium">
-                                      {item.product?.name || "Unknown Product"}
-                                    </TableCell>
-                                    <TableCell className="text-muted-foreground text-sm">
-                                      {item.product?.sku || "—"}
-                                    </TableCell>
-                                    <TableCell className="text-right">
-                                      {item.totalQuantity}
-                                    </TableCell>
-                                    <TableCell className="text-right font-semibold">
-                                      ₱
-                                      {Number(item.totalRevenue || 0).toFixed(
-                                        2,
-                                      )}
-                                    </TableCell>
-                                  </TableRow>
-                                );
-                              })}
-                            </TableBody>
-                          </Table>
-
-                          {/* Pagination */}
-                          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-4 text-sm text-muted-foreground">
-                            <span>
-                              Showing{" "}
-                              {filtered.length === 0
-                                ? 0
-                                : globalOffset + 1}
-                              –
-                              {Math.min(
-                                globalOffset + PRODUCTS_PER_PAGE,
-                                filtered.length,
-                              )}{" "}
-                              of {filtered.length}
-                            </span>
-                            <div className="flex gap-2">
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={safePage <= 1}
-                                onClick={() => setProductPage((p) => p - 1)}
-                              >
-                                Previous
-                              </Button>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={safePage >= totalPages}
-                                onClick={() => setProductPage((p) => p + 1)}
-                              >
-                                Next
-                              </Button>
-                            </div>
-                          </div>
-                        </>
-                      );
-                    })()}
-                </CardContent>
-              </Card>
-
-              {/* Product Performance Chart */}
-              <Card>
-                <CardHeader>
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <CardTitle>Top Products Revenue Chart</CardTitle>
-                    <Select
-                      value={String(chartTopN)}
-                      onValueChange={(v) => setChartTopN(Number(v))}
-                    >
-                      <SelectTrigger className="w-32">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="10">Top 10</SelectItem>
-                        <SelectItem value="20">Top 20</SelectItem>
-                        <SelectItem value="50">Top 50</SelectItem>
-                        <SelectItem value="100">Top 100</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  {topProducts.length === 0 ? (
-                    <p className="text-center text-muted-foreground py-8">
-                      No data available
-                    </p>
-                  ) : (
-                    <ResponsiveContainer
-                      width="100%"
-                      height={Math.max(300, chartTopN * 28)}
-                    >
-                      <BarChart
-                        data={topProducts.slice(0, chartTopN)}
-                        layout="vertical"
-                      >
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis type="number" />
-                        <YAxis
-                          type="category"
-                          dataKey="product.name"
-                          width={180}
-                          tick={{ fontSize: 12 }}
-                        />
-                        <Tooltip />
-                        <Bar
-                          dataKey="totalRevenue"
-                          fill="hsl(var(--primary))"
-                          name="Revenue"
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  )}
-                </CardContent>
-              </Card>
-            </TabsContent>
-
-            {/* Performance Tab */}
-            <TabsContent value="performance" className="space-y-4">
-              {/* Cashier Performance */}
-              <Card>
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <Users className="h-5 w-5" />
-                    <CardTitle>Cashier Performance</CardTitle>
-                  </div>
-                  <CardDescription>Sales by team member</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {cashierPerformance.length === 0 ? (
-                    <p className="text-center text-muted-foreground py-8">
-                      No cashier data available
-                    </p>
-                  ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Cashier</TableHead>
-                          <TableHead className="text-right">Orders</TableHead>
-                          <TableHead className="text-right">Revenue</TableHead>
-                          <TableHead className="text-right">
-                            Avg/Order
-                          </TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {cashierPerformance.map(
-                          (cashier: any, index: number) => (
-                            <TableRow key={index}>
-                              <TableCell className="font-medium">
-                                {cashier.name}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                {cashier.orders}
-                              </TableCell>
-                              <TableCell className="text-right font-semibold">
-                                ₱{cashier.revenue.toFixed(2)}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                ₱{(cashier.revenue / cashier.orders).toFixed(2)}
-                              </TableCell>
-                            </TableRow>
-                          ),
-                        )}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
-
-              {/* Terminal Performance */}
-              <Card>
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <Monitor className="h-5 w-5" />
-                    <CardTitle>Terminal Performance</CardTitle>
-                  </div>
-                  <CardDescription>Sales by POS terminal</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {terminalPerformance.length === 0 ? (
-                    <p className="text-center text-muted-foreground py-8">
-                      No terminal data available
-                    </p>
-                  ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Terminal</TableHead>
-                          <TableHead className="text-right">Orders</TableHead>
-                          <TableHead className="text-right">Revenue</TableHead>
-                          <TableHead className="text-right">
-                            Avg/Order
-                          </TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {terminalPerformance.map(
-                          (terminal: any, index: number) => (
-                            <TableRow key={index}>
-                              <TableCell className="font-medium">
-                                {terminal.name}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                {terminal.orders}
-                              </TableCell>
-                              <TableCell className="text-right font-semibold">
-                                ₱{terminal.revenue.toFixed(2)}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                ₱
-                                {(terminal.revenue / terminal.orders).toFixed(
-                                  2,
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          ),
-                        )}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
-            </TabsContent>
-
-            {/* Payments Tab */}
-            <TabsContent value="payments" className="space-y-4">
-              <Card>
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <CreditCard className="h-5 w-5" />
-                    <CardTitle>Payment Methods Breakdown</CardTitle>
-                  </div>
-                  <CardDescription>Revenue by payment type</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {paymentMethods.length === 0 ? (
-                    <p className="text-center text-muted-foreground py-8">
-                      No payment data available
-                    </p>
-                  ) : (
-                    <div className="grid md:grid-cols-2 gap-6">
-                      <ResponsiveContainer width="100%" height={300}>
-                        <PieChart>
-                          <Pie
-                            data={paymentMethods}
-                            dataKey="amount"
-                            nameKey="method"
-                            cx="50%"
-                            cy="50%"
-                            outerRadius={100}
-                            label
-                          >
-                            {paymentMethods.map((entry, index) => (
-                              <Cell
-                                key={`cell-${index}`}
-                                fill={`hsl(var(--chart-${(index % 5) + 1}))`}
-                              />
-                            ))}
-                          </Pie>
-                          <Tooltip />
-                          <Legend />
-                        </PieChart>
-                      </ResponsiveContainer>
-
-                      <div className="space-y-4">
-                        {paymentMethods.map((method: any, index: number) => (
-                          <div
-                            key={index}
-                            className="flex items-center justify-between p-4 border rounded-lg"
-                          >
-                            <div className="flex items-center gap-3">
-                              <div
-                                className="w-4 h-4 rounded"
-                                style={{
-                                  backgroundColor: `hsl(var(--chart-${(index % 5) + 1}))`,
-                                }}
-                              />
-                              <p className="font-medium">{method.method}</p>
-                            </div>
-                            <p className="font-semibold">
-                              ₱{method.amount.toFixed(2)}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            </TabsContent>
-
-            {/* Patterns Tab */}
-            <TabsContent value="patterns" className="space-y-4">
-              <Card>
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <Clock className="h-5 w-5" />
-                    <CardTitle>Hourly Sales Pattern</CardTitle>
-                  </div>
-                  <CardDescription>
-                    Sales distribution throughout the day
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {hourlySales.every((h) => h.orders === 0) ? (
-                    <p className="text-center text-muted-foreground py-8">
-                      No hourly data available
-                    </p>
-                  ) : (
-                    <ResponsiveContainer width="100%" height={400}>
-                      <BarChart data={hourlySales}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="hour" />
-                        <YAxis />
-                        <Tooltip />
-                        <Bar
-                          dataKey="orders"
-                          fill="hsl(var(--primary))"
-                          name="Orders"
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  )}
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle>Peak Hours Summary</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-2">
-                    {hourlySales
-                      .filter((h) => h.orders > 0)
-                      .sort((a, b) => b.orders - a.orders)
-                      .slice(0, 5)
-                      .map((hourData, index) => (
-                        <div
-                          key={index}
-                          className="flex items-center justify-between p-3 border rounded"
-                        >
-                          <div className="flex items-center gap-3">
-                            <Badge>{hourData.hour}</Badge>
-                            <span className="text-sm">
-                              {hourData.orders} orders
-                            </span>
-                          </div>
-                          <span className="font-semibold">
-                            ₱{hourData.revenue.toFixed(2)}
-                          </span>
-                        </div>
-                      ))}
-                  </div>
-                </CardContent>
-              </Card>
-            </TabsContent>
-          </Tabs>
-        </>
+        <Skeleton className="h-8 w-full max-w-3xl" />
       )}
+
+      <Tabs
+        value={tab}
+        onValueChange={(value) => openTab(value as ReportTab)}
+        className="gap-4"
+      >
+        <div className="overflow-x-auto">
+          <TabsList>
+            {(Object.keys(TABS) as ReportTab[]).map((key) => (
+              <TabsTrigger key={key} value={key} className="px-3">
+                {TABS[key]}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+
+        {data ? (
+          <div
+            aria-busy={updating}
+            className={cn("transition-opacity", updating && "opacity-60")}
+          >
+            <TabsContent value="overview">
+              <OverviewTab {...data} onOpen={openTab} />
+            </TabsContent>
+            <TabsContent value="products">
+              <ProductsTab {...data} />
+            </TabsContent>
+            <TabsContent value="stock">
+              <StockTab {...data} />
+            </TabsContent>
+            <TabsContent value="financials">
+              <FinancialsTab report={data.report} />
+            </TabsContent>
+            <TabsContent value="activity">
+              {activity ? (
+                <ActivityTab
+                  activity={activity.activity}
+                  payments={activity.payments}
+                />
+              ) : activityFailed ? (
+                <LoadFailed onRetry={() => void loadActivity()} />
+              ) : (
+                <Skeleton className="h-96" />
+              )}
+            </TabsContent>
+          </div>
+        ) : failed && !loading ? (
+          <LoadFailed onRetry={() => void load()} />
+        ) : (
+          <div className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              {Array.from({ length: 4 }, (_, index) => (
+                <Skeleton key={index} className="h-32" />
+              ))}
+            </div>
+            <Skeleton className="h-96" />
+          </div>
+        )}
+      </Tabs>
     </div>
+  );
+}
+
+function LoadFailed({ onRetry }: { onRetry: () => void }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Couldn&apos;t load the reports</CardTitle>
+        <CardDescription>
+          Check the connection to the server, then try again.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Button onClick={onRetry}>Try again</Button>
+      </CardContent>
+    </Card>
   );
 }
