@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { OrderStatus, PaymentMethod } from '@pos/shared-types';
 import {
-  applyAmountDueRounding,
+  settleAmountDue,
   applyMarkup,
   calculateEffectivePrice,
   calculateLineSubtotal,
@@ -93,14 +93,14 @@ function registerCharge(input: {
   const exactSubtotal = priced.reduce((sum, line) => sum + line.subtotal, 0);
   const tax = priced.reduce((sum, line) => sum + line.tax, 0);
   const exactGross = exactSubtotal + tax;
-  const pointsRedeemed = input.usePoints
-    ? Math.min(input.points ?? 0, Math.floor(exactGross))
-    : 0;
   const exchangeCredit = input.exchangeCredit ?? 0;
-  const rawAmountDue = Math.max(0, exactGross - exchangeCredit - pointsRedeemed);
   const roundUp = input.roundUp !== false;
-  const amountDue = applyAmountDueRounding(rawAmountDue, roundUp);
-  const roundingAdjustment = Number((amountDue - rawAmountDue).toFixed(2));
+  const { pointsRedeemed, amountDue, roundingAdjustment } = settleAmountDue({
+    grossTotal: exactGross,
+    exchangeCredit,
+    points: input.usePoints ? input.points : 0,
+    roundUp,
+  });
   if (roundingAdjustment !== 0 && priced.length > 0) {
     const target = priced[priced.length - 1];
     target.subtotal = Number((target.subtotal + roundingAdjustment).toFixed(2));
@@ -110,10 +110,6 @@ function registerCharge(input: {
         : target.subtotal;
   }
   const creditApplied = Math.min(exchangeCredit, exactGross);
-  const finalTotal = applyAmountDueRounding(
-    Math.max(0, exactGross - creditApplied - pointsRedeemed),
-    roundUp,
-  );
   const items = priced.map((line) => {
     const rawCost = line.item.cost;
     const unitCost =
@@ -136,8 +132,9 @@ function registerCharge(input: {
     subtotal: priced.reduce((sum, line) => sum + line.subtotal, 0),
     taxAmount: tax,
     discountAmount: creditApplied + pointsRedeemed,
-    totalAmount: finalTotal,
-    pointsEarned: Math.floor(finalTotal / 500),
+    totalAmount: amountDue,
+    pointsRedeemed,
+    pointsEarned: Math.floor(amountDue / 500),
   };
 }
 
@@ -259,6 +256,50 @@ describe('system consistency', () => {
       expect(
         ledgerMoney(line.subtotal + charge.taxAmount - charge.discountAmount),
       ).toBe(charge.totalAmount);
+    });
+
+    it('leaves nothing to pay when the points cover the whole sale', () => {
+      for (const roundUp of [true, false]) {
+        for (const [price, used] of [
+          [100.5, 101],
+          [100, 100],
+          [0.01, 1],
+        ]) {
+          const charge = registerCharge({
+            roundUp,
+            usePoints: true,
+            points: 500,
+            lines: [{ productId: 'a', quantity: 1, price, cost: 0 }],
+          });
+          expect(charge).toMatchObject({
+            totalAmount: 0,
+            pointsRedeemed: used,
+            discountAmount: used,
+            subtotal: used,
+          });
+        }
+      }
+    });
+
+    it('charges what the points do not cover, and uses none it does not need', () => {
+      const due = (points: number, roundUp: boolean, exchangeCredit = 0) =>
+        settleAmountDue({ grossTotal: 100.5, points, roundUp, exchangeCredit });
+      expect(due(100, true)).toMatchObject({ pointsRedeemed: 100, amountDue: 1 });
+      expect(due(100, false)).toMatchObject({
+        pointsRedeemed: 100,
+        amountDue: 0.5,
+      });
+      expect(due(30, true)).toMatchObject({ pointsRedeemed: 30, amountDue: 71 });
+      expect(due(0, true)).toMatchObject({ pointsRedeemed: 0, amountDue: 101 });
+      expect(due(500, true, 60)).toMatchObject({
+        pointsRedeemed: 41,
+        amountDue: 0,
+      });
+      expect(due(500, true, 200)).toMatchObject({
+        pointsRedeemed: 0,
+        amountDue: 0,
+        roundingAdjustment: 0,
+      });
     });
 
     it('folds peso round-up into the last line and still charges that amount', () => {

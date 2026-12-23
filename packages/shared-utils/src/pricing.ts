@@ -382,3 +382,43 @@ export function applyAmountDueRounding(
     ? roundUpToWholePeso(amount)
     : Number(Math.max(0, amount).toFixed(2));
 }
+
+export interface AmountDue {
+  /** Points used. One point pays one peso. */
+  pointsRedeemed: number;
+  amountDue: number;
+  /** Cents added by rounding, to put on a product line so totals still add up. */
+  roundingAdjustment: number;
+}
+
+/**
+ * What a sale still costs after exchange credit and loyalty points.
+ *
+ * Points are whole pesos. When the customer has enough for everything, the
+ * last cents take one more point instead of being left over as cash to pay.
+ */
+export function settleAmountDue({
+  grossTotal,
+  exchangeCredit = 0,
+  points = 0,
+  roundUp,
+}: {
+  grossTotal: number;
+  exchangeCredit?: number;
+  points?: number;
+  roundUp: boolean;
+}): AmountDue {
+  const payable = Number(Math.max(0, grossTotal - exchangeCredit).toFixed(2));
+  const pointsRedeemed = Math.min(
+    Math.max(0, Math.floor(points)),
+    roundUpToWholePeso(payable),
+  );
+  const amountDue = applyAmountDueRounding(payable - pointsRedeemed, roundUp);
+  return {
+    pointsRedeemed,
+    amountDue,
+    roundingAdjustment: Number(
+      (amountDue + pointsRedeemed - payable).toFixed(2),
+    ),
+  };
+}

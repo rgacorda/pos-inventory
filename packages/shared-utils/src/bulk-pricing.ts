@@ -5,7 +5,7 @@ import {
   MarginThresholds,
   type FormatPricing,
 } from "./margin";
-import { roundMoney } from "./markup";
+import { applyMarkup, roundMoney } from "./markup";
 
 /**
  * Category-wide price changes. The preview on screen and the server both use
@@ -19,16 +19,25 @@ export const BULK_PRICING_RULES = ["INCLUDED", "EXCLUDED", "PROTECTED"] as const
  */
 export type BulkPricingRule = (typeof BULK_PRICING_RULES)[number];
 
-export const ADJUSTMENT_TYPES = ["PERCENT", "AMOUNT", "TARGET_MARGIN"] as const;
+export const ADJUSTMENT_TYPES = [
+  "PERCENT",
+  "AMOUNT",
+  "TARGET_MARGIN",
+  "MARKUP",
+] as const;
 export type AdjustmentType = (typeof ADJUSTMENT_TYPES)[number];
 
 export interface PriceAdjustment {
   type: AdjustmentType;
-  /** Percent or pesos, negative to decrease. For a target, the margin %. */
+  /**
+   * Percent or pesos, negative to decrease. For a target, the margin %. For a
+   * markup, the percent added to the cost.
+   */
   value: number;
 }
 
 export const MAX_PRICE = 99_999_999.99;
+export const MAX_MARKUP = 500;
 /** An increase above this percent is unusual enough to point out. */
 export const LARGE_INCREASE_PERCENT = 25;
 
@@ -46,6 +55,11 @@ export function adjustmentError({ type, value }: PriceAdjustment): string | null
       ? null
       : "The target margin has to be between 0.01% and 95%";
   }
+  if (type === "MARKUP") {
+    return value > 0 && value <= MAX_MARKUP
+      ? null
+      : `The markup has to be between 0.01% and ${MAX_MARKUP}%`;
+  }
   if (type === "PERCENT" && (value <= -100 || value > 500)) {
     return value < 0
       ? "A decrease has to be less than 100%"
@@ -56,6 +70,7 @@ export function adjustmentError({ type, value }: PriceAdjustment): string | null
 
 export function adjustmentLabel({ type, value }: PriceAdjustment): string {
   if (type === "TARGET_MARGIN") return `At least ${value}% margin`;
+  if (type === "MARKUP") return `Cost plus ${value}% markup`;
   const size = Math.abs(value);
   return `${value < 0 ? "Decrease" : "Increase"} by ${
     type === "PERCENT" ? `${size}%` : `₱${size.toFixed(2)}`
@@ -74,7 +89,7 @@ export type AdjustedOutcome =
   | "CHANGE"
   /** The price already is what the adjustment asks for. */
   | "SAME"
-  /** A target margin needs a cost. */
+  /** A target margin or a markup needs a cost. */
   | "NO_COST"
   /** Refused, the price stays. */
   | "BELOW_COST"
@@ -96,7 +111,7 @@ export function adjustPrice(
     price,
     margin: grossMargin(price, current.cost),
   });
-  if (type === "TARGET_MARGIN" && current.cost == null) {
+  if ((type === "TARGET_MARGIN" || type === "MARKUP") && current.cost == null) {
     return result("NO_COST", current.price);
   }
   const price =
@@ -104,8 +119,11 @@ export function adjustPrice(
       ? roundMoney((current.price * (100 + value)) / 100)
       : type === "AMOUNT"
         ? roundMoney(current.price + value)
-        : // A target only raises prices.
-          Math.max(current.price, priceForMargin(current.cost!, value));
+        : type === "MARKUP"
+          ? // Replaces the price, so it can also go down.
+            applyMarkup(current.cost!, value)
+          : // A target only raises prices.
+            Math.max(current.price, priceForMargin(current.cost!, value));
   if (!(price > 0) || price > MAX_PRICE) return result("INVALID", price);
   if (price === current.price) return result("SAME", price);
   if (current.cost != null && price < current.cost) {

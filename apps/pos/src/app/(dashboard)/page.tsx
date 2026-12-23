@@ -42,7 +42,7 @@ import { useCart, OrderItem } from "@/contexts/cart-context";
 import { useRouter } from "next/navigation";
 import { v4 as uuidv4 } from "uuid";
 import { OrderStatus, PaymentMethod, PaymentStatus, ProductStatus } from "@pos/shared-types";
-import { applyAmountDueRounding, calculateEffectivePrice, calculatePriceBreakdown, calculateTotalSoldItemCount, formatPriceBreakdownLabel, formatStockQuantity, hasAvailableStock, pieceSurcharge, stockSortValue, withPieceSurcharge } from "@pos/shared-utils";
+import { settleAmountDue, calculateEffectivePrice, calculatePriceBreakdown, calculateTotalSoldItemCount, formatPriceBreakdownLabel, formatStockQuantity, hasAvailableStock, pieceSurcharge, stockSortValue, withPieceSurcharge } from "@pos/shared-utils";
 import { Receipt } from "@/components/receipt";
 import { ProductSearchDialog } from "@/components/product-search-dialog";
 import { SaleQuantityPicker, saleQuantityStep } from "@/components/sale-quantity";
@@ -742,12 +742,21 @@ export default function Page() {
   const exactSubtotal = pricedLines.reduce((sum, line) => sum + line.subtotal, 0);
   const tax = pricedLines.reduce((sum, line) => sum + line.tax, 0);
   const exactGrossTotal = exactSubtotal + tax;
-  const pointsRedemptionAmount = usePoints && loyaltyCustomer
-    ? Math.min(loyaltyCustomer.totalPoints, Math.floor(exactGrossTotal))
-    : 0;
-  const rawAmountDue = Math.max(0, exactGrossTotal - exchangeCredit - pointsRedemptionAmount);
-  const amountDue = applyAmountDueRounding(rawAmountDue, roundUpAmountDue);
-  const roundingAdjustment = Number((amountDue - rawAmountDue).toFixed(2));
+  const settle = (points: number) =>
+    settleAmountDue({
+      grossTotal: exactGrossTotal,
+      exchangeCredit,
+      points,
+      roundUp: roundUpAmountDue,
+    });
+  // The server neither takes nor gives points on an exchange.
+  const isExchangeSale = exchangeCredit > 0 && !!exchangeRef;
+  const loyaltyPoints = isExchangeSale ? 0 : (loyaltyCustomer?.totalPoints ?? 0);
+  const {
+    pointsRedeemed: pointsRedemptionAmount,
+    amountDue,
+    roundingAdjustment,
+  } = settle(usePoints ? loyaltyPoints : 0);
   if (roundingAdjustment !== 0 && pricedLines.length > 0) {
     const target = pricedLines[pricedLines.length - 1];
     target.subtotal = Number((target.subtotal + roundingAdjustment).toFixed(2));
@@ -760,7 +769,7 @@ export default function Page() {
   const grossTotal = exactGrossTotal;
   const remainingCredit = Math.max(0, exchangeCredit - exactGrossTotal);
   const total = grossTotal;
-  const pointsToEarn = loyaltyCustomer
+  const pointsToEarn = loyaltyCustomer && !isExchangeSale
     ? Math.floor(amountDue / 500)
     : 0;
 
@@ -948,16 +957,11 @@ export default function Page() {
 
       // Exchange credit applied as a discount so financials stay correct
       const creditApplied = isExchange ? Math.min(exchangeCredit, grossTotal) : 0;
-      // Points redemption deducted from total (after exchange credit)
-      const pointsRedeemedNow = usePoints && loyaltyCustomer
-        ? Math.min(loyaltyCustomer.totalPoints, Math.floor(Math.max(0, grossTotal - creditApplied)))
-        : 0;
-      const finalTotal = applyAmountDueRounding(
-        Math.max(0, grossTotal - creditApplied - pointsRedeemedNow),
-        roundUpAmountDue,
-      );
+      // The same amounts the cashier was shown.
+      const pointsRedeemedNow = pointsRedemptionAmount;
+      const finalTotal = amountDue;
       // Points earned on net amount paid
-      const pointsEarnedNow = loyaltyCustomer ? Math.floor(finalTotal / 500) : 0;
+      const pointsEarnedNow = pointsToEarn;
 
       // Create order in IndexedDB
       const orderId = await db.orders.add({
@@ -1475,7 +1479,12 @@ export default function Page() {
                     <p className="text-xs text-yellow-700">pts available</p>
                   </div>
                 </div>
-                {loyaltyCustomer.totalPoints > 0 && orderItems.length > 0 && (
+                {isExchangeSale && (
+                  <p className="text-xs text-gray-600 mt-1">
+                    Points cannot be used or earned on an exchange.
+                  </p>
+                )}
+                {loyaltyPoints > 0 && orderItems.length > 0 && (
                   <label className="flex items-center gap-2 mt-2 pt-2 border-t border-yellow-200 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1486,7 +1495,7 @@ export default function Page() {
                     <span className="text-sm font-medium text-yellow-800">
                       Use {loyaltyCustomer.totalPoints} pts
                       <span className="ml-1 text-green-700 font-bold">
-                        (−₱{Math.min(loyaltyCustomer.totalPoints, Math.floor(grossTotal)).toFixed(2)})
+                        (−₱{settle(loyaltyPoints).pointsRedeemed.toFixed(2)})
                       </span>
                     </span>
                   </label>

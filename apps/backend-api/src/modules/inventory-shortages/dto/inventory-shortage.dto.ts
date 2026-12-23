@@ -10,6 +10,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { SHORTAGE_STATUSES } from '../../../entities/inventory-shortage.entity';
@@ -71,4 +72,24 @@ export class ResolveShortageDto extends ShortageActionDto {
   @IsBoolean()
   @IsOptional()
   deductStock?: boolean;
+
+  /** Units an admin counted on the shelf. Stock is corrected to match. */
+  @IsInt()
+  @Min(0)
+  @Max(1_000_000_000)
+  @IsOptional()
+  countedQuantity?: number;
+
+  /** Stock the screen showed while counting. Later sales stay taken off. */
+  @ValidateIf((dto: ResolveShortageDto) => dto.countedQuantity != null)
+  @IsInt()
+  @Min(0)
+  systemQuantity?: number;
+
+  /** How long ago that stock was read, so no clocks have to agree. */
+  @IsInt()
+  @Min(0)
+  @Max(24 * 60 * 60 * 1000)
+  @IsOptional()
+  countedAgoMs?: number;
 }

@@ -590,14 +590,28 @@ class APIClient {
     return response.data;
   }
 
+  async getLiveStock(
+    productId: string,
+  ): Promise<{ productId: string; stockQuantity: number }> {
+    const response = await this.client.get(
+      `/inventory-variances/stock/${productId}`,
+    );
+    return response.data;
+  }
+
   async resolveShortage(
     id: string,
-    deductStock: boolean,
-    note?: string,
+    resolution: {
+      deductStock: boolean;
+      note?: string;
+      countedQuantity?: number;
+      systemQuantity?: number;
+      countedAgoMs?: number;
+    },
   ): Promise<InventoryShortage> {
     const response = await this.client.post(
       `/inventory-shortages/${id}/resolve`,
-      { deductStock, note },
+      resolution,
     );
     return response.data;
   }

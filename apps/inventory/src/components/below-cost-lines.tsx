@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { catalogPricingIssues } from "@pos/shared-utils";
+import { OrderDetailsDialog } from "@/components/order-details";
 import { ProductEditDialog } from "@/components/product-edit-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -162,6 +163,7 @@ export function BelowCostCard({
   orders?: LossOrder[];
   periodLabel: string;
 }) {
+  const [viewing, setViewing] = useState<string | null>(null);
   const itemRows = lines ?? [];
   const orderRows = orders ?? [];
   const ordersPage = usePagedRows(
@@ -210,7 +212,13 @@ export function BelowCostCard({
                 {ordersPage.pageRows.map((order) => (
                   <TableRow key={order.orderId}>
                     <TableCell className="whitespace-normal">
-                      <div className="font-medium">{order.orderNumber}</div>
+                      <Button
+                        variant="link"
+                        className="h-auto p-0 underline"
+                        onClick={() => setViewing(order.orderId)}
+                      >
+                        {order.orderNumber}
+                      </Button>
                       <div className="text-xs text-muted-foreground">
                         {order.exchangeRef
                           ? `Exchange of ${order.exchangeRef}`
@@ -264,7 +272,15 @@ export function BelowCostCard({
                 <TableBody>
                   {itemsPage.pageRows.map((line, index) => (
                     <TableRow key={`${line.orderId}-${line.sku}-${itemsPage.start + index}`}>
-                      <TableCell className="font-medium">{line.orderNumber}</TableCell>
+                      <TableCell>
+                        <Button
+                          variant="link"
+                          className="h-auto p-0 underline"
+                          onClick={() => setViewing(line.orderId)}
+                        >
+                          {line.orderNumber}
+                        </Button>
+                      </TableCell>
                       <TableCell className="max-w-[240px] whitespace-normal">
                         <div>{line.name}</div>
                         {line.sku ? (
@@ -302,6 +318,9 @@ export function BelowCostCard({
             </div>
           ) : null}
         </CardContent>
+      ) : null}
+      {viewing ? (
+        <OrderDetailsDialog orderId={viewing} onClose={() => setViewing(null)} />
       ) : null}
     </Card>
   );

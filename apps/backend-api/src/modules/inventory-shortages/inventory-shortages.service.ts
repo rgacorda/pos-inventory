@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -7,9 +8,11 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, EntityManager, Repository } from 'typeorm';
 import { InventoryShortage } from '../../entities/inventory-shortage.entity';
 import { InventoryVarianceCount } from '../../entities/inventory-variance-count.entity';
+import type { ProductEntity } from '../../entities/product.entity';
 import { requireOrganizationId } from '../../common/organization-scope';
 import {
   lockProduct,
+  settleShortagesByCount,
   shortageActivity,
   StockActor,
 } from '../../common/sale-stock';
@@ -19,7 +22,10 @@ import {
   ResolveShortageDto,
 } from './dto/inventory-shortage.dto';
 
-type RequestUser = StockActor & { organizationId?: string | null };
+type RequestUser = StockActor & {
+  organizationId?: string | null;
+  role?: string;
+};
 
 @Injectable()
 export class InventoryShortagesService {
@@ -147,13 +153,18 @@ export class InventoryShortagesService {
   /**
    * Resolving alone never changes stock. `deductStock` is the reviewer
    * saying the short units came out of stock recorded later, such as a
-   * delivery entered after the sale.
+   * delivery entered after the sale. An admin can also enter what is on the
+   * shelf, and stock is corrected to that.
    */
   resolve(id: string, dto: ResolveShortageDto, user: RequestUser) {
-    return this.change(id, user, async (shortage, manager) => {
+    const counting = dto.countedQuantity != null;
+    if (counting && user.role !== 'ADMIN') {
+      throw new ForbiddenException('Only an admin can enter a stock count');
+    }
+    return this.change(id, user, async (shortage, manager, product) => {
       this.assertOpen(shortage);
       const units = shortage.openQuantity;
-      if (units > 0) {
+      if (units > 0 || counting) {
         const pendingCount = await manager.exists(InventoryVarianceCount, {
           where: {
             organizationId: shortage.organizationId,
@@ -173,6 +184,11 @@ export class InventoryShortagesService {
             'These units are already accounted for, so there is nothing to deduct',
           );
         }
+      }
+      if (counting) {
+        return this.applyCount(manager, shortage, product, dto, user);
+      }
+      if (dto.deductStock) {
         const moved = await adjustTrackedStock(
           manager,
           shortage.productId,
@@ -198,6 +214,89 @@ export class InventoryShortagesService {
     });
   }
 
+  /**
+   * Corrects stock to what an admin counted. Sales and deliveries since the
+   * screen read the stock are kept. It is recorded like any other count, so
+   * a sale made before it but uploaded later is not taken off again.
+   *
+   * With `deductStock` the units of this sale come off the counted number,
+   * for a count that was made before the sale.
+   */
+  private async applyCount(
+    manager: EntityManager,
+    shortage: InventoryShortage,
+    product: ProductEntity | null,
+    dto: ResolveShortageDto,
+    user: RequestUser,
+  ) {
+    if (!product || product.deletedAt || product.infiniteStock) {
+      throw new BadRequestException(
+        'This product no longer tracks stock. Resolve it without a count.',
+      );
+    }
+    const typed = dto.countedQuantity!;
+    const units = dto.deductStock ? shortage.openQuantity : 0;
+    const counted = typed - units;
+    if (counted < 0) {
+      throw new BadRequestException(
+        `You counted ${typed}, so ${units} cannot be deducted from it`,
+      );
+    }
+    const [{ now }] = await manager.query(`SELECT clock_timestamp() AS now`);
+    const countedAt = new Date(+now - (dto.countedAgoMs ?? 0));
+
+    shortage.status = 'RESOLVED';
+    shortage.resolution = dto.deductStock ? 'DEDUCTED' : 'COUNTED';
+    shortage.openQuantity = 0;
+    await manager.save(shortage);
+
+    // What is on the shelf now covers every earlier shortage of the product.
+    // A count from before this sale does not, so the others stay open.
+    const shortSinceCount = dto.deductStock
+      ? 0
+      : await settleShortagesByCount(
+          manager,
+          shortage.organizationId,
+          product.id,
+          countedAt,
+          user,
+        );
+    const before = product.stockQuantity;
+    const after = before + counted - dto.systemQuantity! - shortSinceCount;
+    if (after < 0) {
+      throw new BadRequestException(
+        `More ${product.name} was sold since you opened this. Count it again.`,
+      );
+    }
+    await adjustTrackedStock(
+      manager,
+      product.id,
+      after - before,
+      shortage.organizationId,
+    );
+    const actorId = (user.id || user.userId)!;
+    await manager.save(
+      manager.create(InventoryVarianceCount, {
+        organizationId: shortage.organizationId,
+        productId: product.id,
+        countedQuantity: counted,
+        systemQuantity: dto.systemQuantity!,
+        countedAt,
+        status: 'APPLIED',
+        countedByUserId: actorId,
+        appliedByUserId: actorId,
+        appliedAt: new Date(),
+      }),
+    );
+    return shortageActivity(
+      user,
+      `Resolved with a count of ${typed}${
+        units > 0 ? `, less ${units} from this sale` : ''
+      }: stock changed from ${before} to ${after}`,
+      dto.note,
+    );
+  }
+
   private assertOpen(shortage: InventoryShortage) {
     if (shortage.status === 'RESOLVED' || shortage.status === 'DISMISSED') {
       throw new BadRequestException(
@@ -213,6 +312,7 @@ export class InventoryShortagesService {
     apply: (
       shortage: InventoryShortage,
       manager: EntityManager,
+      product: ProductEntity | null,
     ) =>
       | ReturnType<typeof shortageActivity>
       | Promise<ReturnType<typeof shortageActivity>>,
@@ -224,13 +324,17 @@ export class InventoryShortagesService {
         select: { id: true, productId: true },
       });
       if (!found) throw new NotFoundException('Shortage not found');
-      await lockProduct(manager, found.productId, organizationId);
+      const product = await lockProduct(
+        manager,
+        found.productId,
+        organizationId,
+      );
       const shortage = await manager.findOne(InventoryShortage, {
         where: { id, organizationId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!shortage) throw new NotFoundException('Shortage not found');
-      const entry = await apply(shortage, manager);
+      const entry = await apply(shortage, manager, product);
       shortage.activity = [...shortage.activity, entry];
       return manager.save(shortage);
     });

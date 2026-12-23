@@ -509,6 +509,142 @@ suite('stock control (e2e)', () => {
       expect((await shortagesOf(id))[0].status).toBe('PENDING');
     });
 
+    describe('with a stock count', () => {
+      const short = async (stock: number, quantity: number) => {
+        const id = await addProduct(stock);
+        await sell([[id, quantity]]);
+        const [{ id: shortageId }] = await shortagesOf(id);
+        const resolve = (
+          body: Record<string, unknown>,
+          role: UserRole = UserRole.ADMIN,
+        ) => as(role).post(`/inventory-shortages/${shortageId}/resolve`, body);
+        return { id, shortageId, resolve };
+      };
+
+      it('sets stock to the count and settles every open shortage', async () => {
+        const { id, resolve } = await short(1, 3);
+        await sell([[id, 2]]);
+        await resolve({ countedQuantity: 12, systemQuantity: 0 }).expect(201);
+        expect(await stockOf(id)).toBe(12);
+        const [first, second] = await shortagesOf(id);
+        expect(first).toMatchObject({
+          status: 'RESOLVED',
+          resolution: 'COUNTED',
+          openQuantity: 0,
+        });
+        expect(first.activity.at(-1).action).toBe(
+          'Resolved with a count of 12: stock changed from 0 to 12',
+        );
+        expect(second).toMatchObject({ status: 'PENDING', openQuantity: 0 });
+        await as('ADMIN')
+          .post(`/inventory-shortages/${second.id}/resolve`, {
+            deductStock: true,
+          })
+          .expect(400);
+        expect(await stockOf(id)).toBe(12);
+      });
+
+      it('deducts this sale from a count made before it, and only this sale', async () => {
+        const { id, resolve } = await short(0, 3);
+        await sell([[id, 2]]);
+        await resolve({
+          countedQuantity: 10,
+          systemQuantity: 0,
+          deductStock: true,
+        }).expect(201);
+        expect(await stockOf(id)).toBe(7);
+        const [first, second] = await shortagesOf(id);
+        expect(first.resolution).toBe('DEDUCTED');
+        expect(second.openQuantity).toBe(2);
+        await as('ADMIN')
+          .post(`/inventory-shortages/${second.id}/resolve`, {
+            deductStock: true,
+          })
+          .expect(201);
+        expect(await stockOf(id)).toBe(5);
+      });
+
+      it('keeps sales and deliveries made while counting', async () => {
+        const { id, resolve } = await short(0, 3);
+        await as('ADMIN')
+          .post('/inventory-deliveries', delivery([[id, 10]]))
+          .expect(201);
+        await sell([[id, 4]]);
+        // The screen still showed 0 when 8 were counted.
+        await resolve({ countedQuantity: 8, systemQuantity: 0 }).expect(201);
+        expect(await stockOf(id)).toBe(14);
+      });
+
+      it('takes off units sold short while counting', async () => {
+        const { id, resolve } = await short(0, 3);
+        await new Promise((done) => setTimeout(done, 300));
+        const opened = Date.now();
+        await sell([[id, 2]]);
+        await resolve({
+          countedQuantity: 8,
+          systemQuantity: 0,
+          countedAgoMs: Date.now() - opened,
+        }).expect(201);
+        expect(await stockOf(id)).toBe(6);
+      });
+
+      it('does not take off a sale made before the count but uploaded later', async () => {
+        const { id, resolve } = await short(0, 3);
+        await resolve({ countedQuantity: 8, systemQuantity: 0 }).expect(201);
+        const offline = {
+          completedAt: new Date(Date.now() - 600_000).toISOString(),
+        };
+        const [result] = await sync(sale([[id, 2]], offline));
+        expect(result.status).toBe('SUCCESS');
+        expect(await stockOf(id)).toBe(8);
+        await sell([[id, 1]]);
+        expect(await stockOf(id)).toBe(7);
+      });
+
+      it('applies one of two counts sent at once', async () => {
+        const { id, resolve } = await short(0, 3);
+        const responses = await Promise.all(
+          [8, 9].map((countedQuantity) =>
+            resolve({ countedQuantity, systemQuantity: 0 }),
+          ),
+        );
+        expect(responses.map(({ status }) => status).sort()).toEqual([
+          201, 400,
+        ]);
+        const applied = responses[0].status === 201 ? 8 : 9;
+        expect(await stockOf(id)).toBe(applied);
+      });
+
+      it('changes nothing when the count cannot be used', async () => {
+        const { id, resolve } = await short(0, 3);
+        await resolve(
+          { countedQuantity: 5, systemQuantity: 0 },
+          UserRole.MANAGER,
+        ).expect(403);
+        for (const body of [
+          { countedQuantity: 2, systemQuantity: 0, deductStock: true },
+          { countedQuantity: 5 },
+          { countedQuantity: -1, systemQuantity: 0 },
+          { countedQuantity: 1.5, systemQuantity: 0 },
+          // More was sold while counting than was counted.
+          { countedQuantity: 1, systemQuantity: 5 },
+        ]) {
+          await resolve(body).expect(400);
+        }
+        await as('ADMIN')
+          .post('/inventory-variances', {
+            items: [{ productId: id, countedQuantity: 4, systemQuantity: 0 }],
+          })
+          .expect(201);
+        await resolve({ countedQuantity: 5, systemQuantity: 0 }).expect(400);
+        expect(await stockOf(id)).toBe(0);
+        expect((await shortagesOf(id))[0]).toMatchObject({
+          status: 'PENDING',
+          openQuantity: 3,
+        });
+      });
+    });
+
     it('limits who can see and dismiss', async () => {
       const id = await addProduct(0);
       await sell([[id, 1]]);

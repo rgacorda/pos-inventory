@@ -243,6 +243,11 @@ suite('bulk pricing (e2e)', () => {
       price: '100.00',
       packPrice: '1000.00',
     });
+    await apply(await preview([id], 'Paint', 'MARKUP', 15)).expect(201);
+    expect(await productRow(id)).toMatchObject({
+      price: '92.00',
+      packPrice: '920.00',
+    });
   });
 
   it('applies a confirmation once, even when it is sent again', async () => {

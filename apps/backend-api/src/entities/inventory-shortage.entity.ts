@@ -19,7 +19,11 @@ export const SHORTAGE_STATUSES = [
 export type ShortageStatus = (typeof SHORTAGE_STATUSES)[number];
 
 /** How a resolved shortage was settled. */
-export type ShortageResolution = 'VERIFIED' | 'DEDUCTED' | 'SALE_REVERSED';
+export type ShortageResolution =
+  | 'VERIFIED'
+  | 'DEDUCTED'
+  | 'COUNTED'
+  | 'SALE_REVERSED';
 
 export interface ShortageActivity {
   at: string;

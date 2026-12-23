@@ -80,6 +80,7 @@ const METHODS: Record<string, { label: string; type: AdjustmentType; sign: 1 | -
   PERCENT_DOWN: { label: "Decrease by percent", type: "PERCENT", sign: -1 },
   AMOUNT_UP: { label: "Increase by amount", type: "AMOUNT", sign: 1 },
   AMOUNT_DOWN: { label: "Decrease by amount", type: "AMOUNT", sign: -1 },
+  MARKUP: { label: "Set a percent markup", type: "MARKUP", sign: 1 },
   TARGET: { label: "Reach a target margin", type: "TARGET_MARGIN", sign: 1 },
 };
 
@@ -241,6 +242,7 @@ export function BulkAdjustment({
       refused: count(
         ({ next }) => next?.outcome === "BELOW_COST" || next?.outcome === "INVALID",
       ),
+      lowered: count((line) => line.changes && line.price < line.current.price),
       noCost: count(({ next }) => next?.outcome === "NO_COST"),
       protected: rows.filter((row) => row.product.bulkPricing === "PROTECTED").length,
       excluded: rows.filter(
@@ -271,6 +273,9 @@ export function BulkAdjustment({
   const allSelected = eligible.length > 0 && eligible.every((row) => row.selected);
   const label = categories.find(([key]) => key === category)?.[1] ?? "";
   const warnings = [
+    type === "MARKUP" && totals.lowered > 0
+      ? `${totals.lowered} ${totals.lowered === 1 ? "product goes" : "products go"} down in price`
+      : null,
     totals.large > 0
       ? `${totals.large} ${totals.large === 1 ? "product goes" : "products go"} up by more than ${LARGE_INCREASE_PERCENT}%`
       : null,
@@ -281,7 +286,7 @@ export function BulkAdjustment({
       ? `${totals.refused} ${totals.refused === 1 ? "product keeps" : "products keep"} a price because the new one would be below cost`
       : null,
     totals.noCost > 0
-      ? `${totals.noCost} ${totals.noCost === 1 ? "product has" : "products have"} no cost, so a target margin cannot be worked out`
+      ? `${totals.noCost} ${totals.noCost === 1 ? "product has" : "products have"} no cost, so a price cannot be worked out`
       : null,
   ].filter((text): text is string => text != null);
 
@@ -442,7 +447,9 @@ export function BulkAdjustment({
                 ? "Amount (₱)"
                 : type === "PERCENT"
                   ? "Percent (%)"
-                  : "Target margin (%)"}
+                  : type === "MARKUP"
+                    ? "Markup on cost (%)"
+                    : "Target margin (%)"}
             </Label>
             <Input
               id="bulk-value"
@@ -498,6 +505,8 @@ export function BulkAdjustment({
               <span className="text-red-600">{error}</span>
             ) : type === "AMOUNT" ? (
               "The same amount is applied to each chosen price. ₱5 on a pack is ₱5 for the whole pack."
+            ) : type === "MARKUP" ? (
+              "Sets each price to its cost plus this percent. Prices that are higher now will go down."
             ) : type === "TARGET_MARGIN" ? (
               "Only raises prices that are under the target, based on the cost of each unit, pack, or half-pack."
             ) : (

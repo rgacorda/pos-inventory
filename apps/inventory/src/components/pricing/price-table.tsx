@@ -2,9 +2,11 @@
 
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import {
+  applyMarkup,
   categoryKey,
   grossMargin,
   marginLevel,
+  markupPercent,
   PRICE_FORMAT_LABELS,
   PRICE_FORMATS,
   productPricing,
@@ -16,7 +18,7 @@ import {
   type PriceFormat,
 } from "@pos/shared-utils";
 import { BulkRuleBadge, BulkRuleMenu } from "@/components/pricing/bulk-rule";
-import { MARGIN_LEVELS, MarginBadge } from "@/components/pricing/margin-badge";
+import { MARGIN_LEVELS, MarginBadge, marginText } from "@/components/pricing/margin-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -87,6 +89,51 @@ function readEdit(pricing: FormatPricing, draft: string | undefined): Edit | nul
           ? `Below the cost of ${peso(pricing.cost)}`
           : null;
   return { pricing, newPrice, newMargin: grossMargin(newPrice, pricing.cost), error };
+}
+
+/**
+ * The markup of the price next to it. Typing one works out that price from
+ * the cost; what is saved is the price.
+ */
+function MarkupInput({
+  label,
+  price,
+  cost,
+  onPrice,
+}: {
+  label: string;
+  price: number;
+  cost: number | null;
+  /** The new price, or null to go back to the saved one. */
+  onPrice: (price: number | null) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const markup = markupPercent(price, cost);
+  return (
+    <label className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+      <Input
+        type="number"
+        inputMode="decimal"
+        step="0.01"
+        className="h-7 w-20 text-right text-xs tabular-nums md:text-xs"
+        aria-label={label}
+        title={cost == null ? "Add a cost to use a markup" : undefined}
+        disabled={cost == null}
+        value={text ?? markup?.toFixed(2) ?? ""}
+        onChange={(event) => {
+          const typed = event.target.value;
+          setText(typed);
+          onPrice(
+            typed.trim() === "" || cost == null
+              ? null
+              : applyMarkup(cost, Number(typed)),
+          );
+        }}
+        onBlur={() => setText(null)}
+      />
+      % markup
+    </label>
+  );
 }
 
 export function PriceTable({
@@ -257,6 +304,13 @@ export function PriceTable({
     }
     const draft = drafts[product.id]?.[key];
     const edit = readEdit(entry, draft);
+    const setDraft = (value: string | null) =>
+      setDrafts((current) => {
+        const mine = { ...current[product.id] };
+        if (value == null) delete mine[key];
+        else mine[key] = value;
+        return { ...current, [product.id]: mine };
+      });
     return (
       <TableCell key={key} className="align-top">
         <div className="flex items-center gap-2">
@@ -269,19 +323,9 @@ export function PriceTable({
             aria-label={`${PRICE_FORMAT_LABELS[key]} price of ${product.name}`}
             aria-invalid={!!edit?.error}
             value={draft ?? entry.price.toFixed(2)}
-            onChange={(event) =>
-              setDrafts((current) => ({
-                ...current,
-                [product.id]: { ...current[product.id], [key]: event.target.value },
-              }))
-            }
+            onChange={(event) => setDraft(event.target.value)}
             onBlur={() => {
-              if (draft === undefined || readEdit(entry, draft)) return;
-              setDrafts((current) => {
-                const mine = { ...current[product.id] };
-                delete mine[key];
-                return { ...current, [product.id]: mine };
-              });
+              if (draft !== undefined && !edit) setDraft(null);
             }}
           />
           <MarginBadge
@@ -289,6 +333,12 @@ export function PriceTable({
             thresholds={thresholds}
           />
         </div>
+        <MarkupInput
+          label={`${PRICE_FORMAT_LABELS[key]} markup percent of ${product.name}`}
+          price={edit ? edit.newPrice : entry.price}
+          cost={entry.cost}
+          onPrice={(price) => setDraft(price == null ? null : price.toFixed(2))}
+        />
         <div className="mt-1 text-xs text-muted-foreground">
           {edit?.error ? (
             <span className="text-red-600">{edit.error}</span>
@@ -414,7 +464,7 @@ export function PriceTable({
                 <TableHead className="text-right">Unit cost</TableHead>
                 {PRICE_FORMATS.map((key) => (
                   <TableHead key={key}>
-                    {PRICE_FORMAT_LABELS[key]} price and margin
+                    {PRICE_FORMAT_LABELS[key]} price, margin, and markup
                   </TableHead>
                 ))}
                 <TableHead />
@@ -539,6 +589,7 @@ export function PriceTable({
                 <TableHead className="text-right">Current</TableHead>
                 <TableHead className="text-right">New</TableHead>
                 <TableHead className="text-right">Difference</TableHead>
+                <TableHead className="text-right">Markup</TableHead>
                 <TableHead>Margin</TableHead>
               </TableRow>
             </TableHeader>
@@ -552,6 +603,9 @@ export function PriceTable({
                   </TableCell>
                   <TableCell className="text-right">
                     {signedPeso(roundMoney(newPrice - pricing.price))}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {marginText(markupPercent(newPrice, pricing.cost))}
                   </TableCell>
                   <TableCell>
                     <span className="flex items-center gap-1">

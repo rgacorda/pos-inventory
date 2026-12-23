@@ -5,6 +5,7 @@ import {
   categoryKey,
   formatPricing,
   isLargeIncrease,
+  markupPercent,
   priceForMargin,
   productPricing,
   simpleAverageMargin,
@@ -24,7 +25,7 @@ const wire = {
 describe('bulk price adjustments', () => {
   const adjust = (
     product: object,
-    type: 'PERCENT' | 'AMOUNT' | 'TARGET_MARGIN',
+    type: 'PERCENT' | 'AMOUNT' | 'TARGET_MARGIN' | 'MARKUP',
     value: number,
   ) =>
     productPricing(product).map((entry) => {
@@ -55,6 +56,21 @@ describe('bulk price adjustments', () => {
     ]);
     expect(priceForMargin(80, 20)).toBe(100);
     expect(priceForMargin(0.07, 30)).toBe(0.1);
+  });
+
+  it('sets the price to the cost plus a markup, up or down', () => {
+    // Costs are 11.25, 112.50, and 56.25.
+    expect(adjust(wire, 'MARKUP', 25)).toEqual([
+      ['CHANGE', 14.06],
+      ['CHANGE', 140.63],
+      ['CHANGE', 70.31],
+    ]);
+    expect(adjust({ price: 125, cost: 100 }, 'MARKUP', 25)).toEqual([
+      ['SAME', 125],
+    ]);
+    expect(adjust({ price: 5 }, 'MARKUP', 25)).toEqual([['NO_COST', 5]]);
+    expect(markupPercent(125, 100)).toBe(25);
+    expect(markupPercent(125, null)).toBeNull();
   });
 
   it('always gives the lowest price that reaches the target', () => {
@@ -94,6 +110,8 @@ describe('bulk price adjustments', () => {
       ['PERCENT', NaN],
       ['TARGET_MARGIN', -5],
       ['TARGET_MARGIN', 100],
+      ['MARKUP', -5],
+      ['MARKUP', 501],
     ] as const) {
       expect(adjustmentError({ type, value })).not.toBeNull();
     }

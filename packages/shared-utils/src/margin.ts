@@ -66,6 +66,12 @@ export function grossMargin(price: number, cost: number | null): number | null {
   return roundMoney(((price - cost) / price) * 100);
 }
 
+/** Profit as a percent of the cost, or null without a price or a cost. */
+export function markupPercent(price: number, cost: number | null): number | null {
+  if (cost == null || cost <= 0 || !(price > 0)) return null;
+  return roundMoney(((price - cost) / cost) * 100);
+}
+
 export function formatPricing(
   product: PricedProduct,
   format: PriceFormat,

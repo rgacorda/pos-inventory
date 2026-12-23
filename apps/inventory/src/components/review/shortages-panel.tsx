@@ -70,6 +70,7 @@ const STATUS: Record<
 const RESOLUTION: Record<string, string> = {
   VERIFIED: "No stock change",
   DEDUCTED: "Deducted from stock",
+  COUNTED: "Stock counted",
   SALE_REVERSED: "Sale voided or exchanged",
 };
 
@@ -105,6 +106,9 @@ export function ShortagesPanel({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const requestSeq = useRef(0);
+  /** Stock when the dialog read it, or null when it is not known or tracked. */
+  const [stock, setStock] = useState<{ quantity: number; readAt: number } | null>(null);
+  const [counted, setCounted] = useState("");
 
   const load = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -148,10 +152,36 @@ export function ShortagesPanel({
     setPage(1);
   };
 
+  const selectedId = selected?.id;
+  const productId = selected?.productId;
+  useEffect(() => {
+    setStock(null);
+    setCounted("");
+    if (!isAdmin || !selectedId || !productId) return;
+    let cancelled = false;
+    const readAt = Date.now();
+    apiClient
+      .getLiveStock(productId)
+      .then(({ stockQuantity }) => {
+        if (!cancelled) setStock({ quantity: stockQuantity, readAt });
+      })
+      // Deleted or unlimited products have no stock to count.
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, selectedId, productId]);
+
   const openDetails = (row: InventoryShortage) => {
     setSelected(row);
     setNote("");
   };
+
+  const typedCount = counted.trim();
+  const count = /^\d{1,9}$/.test(typedCount) ? Number(typedCount) : null;
+  const countError = typedCount !== "" && count == null;
+  const openUnits = selected?.openQuantity ?? 0;
+  const cannotDeduct = count != null && count < openUnits;
 
   const run = async (action: Action) => {
     if (!selected) return;
@@ -167,8 +197,17 @@ export function ShortagesPanel({
               ? await apiClient.addShortageNote(selected.id, text ?? "")
               : await apiClient.resolveShortage(
                   selected.id,
-                  action === "deduct",
-                  text,
+                  {
+                    deductStock: action === "deduct",
+                    note: text,
+                    ...(stock && count != null
+                      ? {
+                          countedQuantity: count,
+                          systemQuantity: stock.quantity,
+                          countedAgoMs: Date.now() - stock.readAt,
+                        }
+                      : {}),
+                  },
                 );
       showSuccessToast(DONE[action]);
       setNote("");
@@ -432,7 +471,55 @@ export function ShortagesPanel({
                   />
                 </div>
 
-                {isOpen && selected.openQuantity > 0 ? (
+                {isOpen && stock ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="shortage-count">Counted stock (optional)</Label>
+                    <Input
+                      id="shortage-count"
+                      type="number"
+                      inputMode="numeric"
+                      min="0"
+                      step="1"
+                      className="w-32"
+                      value={counted}
+                      aria-invalid={countError}
+                      aria-describedby="shortage-count-help"
+                      onChange={(event) => setCounted(event.target.value)}
+                    />
+                    <p
+                      id="shortage-count-help"
+                      className="text-sm text-muted-foreground"
+                    >
+                      {countError
+                        ? "Enter a whole number, 0 or more."
+                        : `The system has ${stock.quantity}. Leave this blank if you did not count.`}
+                    </p>
+                  </div>
+                ) : null}
+
+                {isOpen && count != null ? (
+                  <ul className="space-y-1 rounded-md border p-3 text-sm">
+                    <li>
+                      <strong>Resolve</strong> sets stock to{" "}
+                      <strong>{count}</strong>. Use it if you counted after this
+                      sale. It also covers any other open shortage of this
+                      product.
+                    </li>
+                    {openUnits > 0 ? (
+                      <li>
+                        {cannotDeduct ? (
+                          `You counted fewer than the ${openUnits} to deduct.`
+                        ) : (
+                          <>
+                            <strong>Resolve and deduct {openUnits}</strong> sets
+                            stock to <strong>{count - openUnits}</strong>. Use it
+                            if you counted before this sale.
+                          </>
+                        )}
+                      </li>
+                    ) : null}
+                  </ul>
+                ) : isOpen && selected.openQuantity > 0 ? (
                   <p className="text-sm text-muted-foreground">
                     Use <strong>Resolve</strong> if stock is already right. Use{" "}
                     <strong>
@@ -472,14 +559,17 @@ export function ShortagesPanel({
                 {isOpen && selected.openQuantity > 0 ? (
                   <Button
                     variant="outline"
-                    disabled={busy}
+                    disabled={busy || countError || cannotDeduct}
                     onClick={() => run("deduct")}
                   >
                     Resolve and deduct {selected.openQuantity}
                   </Button>
                 ) : null}
                 {isOpen ? (
-                  <Button disabled={busy} onClick={() => run("resolve")}>
+                  <Button
+                    disabled={busy || countError}
+                    onClick={() => run("resolve")}
+                  >
                     Resolve
                   </Button>
                 ) : null}

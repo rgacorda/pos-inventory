@@ -103,8 +103,9 @@ export default function PricingPage() {
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold">Price &amp; Margin</h1>
           <p className="text-muted-foreground mt-1">
-            Margin is the share of the selling price that is profit. Selling at
-            ₱100 what cost ₱80 is a 20% margin.
+            Margin is profit as a share of the selling price. Markup is profit as
+            a share of the cost. Selling at ₱100 what cost ₱80 is a 20% margin
+            and a 25% markup.
           </p>
         </div>
         {isAdmin ? (
