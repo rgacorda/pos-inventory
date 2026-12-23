@@ -13,6 +13,7 @@ import { CreatePaymentDto, UpdatePaymentDto, RefundPaymentDto } from './dto';
 import { randomUUID } from 'crypto';
 import { UserRole, PaymentStatus } from '@pos/shared-types';
 import { requireOrganizationId } from '../../common/organization-scope';
+import { storedTime } from '../../common/stored-time';
 
 @Injectable()
 export class PaymentsService {
@@ -250,8 +251,8 @@ export class PaymentsService {
       .where(
         'COALESCE(payment.processedAt, payment.createdAt) BETWEEN :startDate AND :endDate',
         {
-          startDate,
-          endDate,
+          startDate: storedTime(startDate),
+          endDate: storedTime(endDate),
         },
       )
       .andWhere('order.status != :voidStatus', { voidStatus: 'VOID' })

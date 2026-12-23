@@ -57,6 +57,7 @@ import {
   SALE_STATUS_SQL,
 } from '../../common/sale-status';
 import { settleSaleLine } from '../../common/sale-line';
+import { storedTime } from '../../common/stored-time';
 import { loadDashboardStats, loadProfitGaps } from './dashboard-stats';
 
 @Injectable()
@@ -225,8 +226,8 @@ export class OrdersService {
       query.andWhere(
         'COALESCE(order.completedAt, order.createdAt) BETWEEN :startDate AND :endDate',
         {
-          startDate: filters.startDate,
-          endDate: filters.endDate,
+          startDate: storedTime(filters.startDate),
+          endDate: storedTime(filters.endDate),
         },
       );
     }
@@ -434,8 +435,8 @@ export class OrdersService {
       query.andWhere(
         'COALESCE(order.completedAt, order.createdAt) BETWEEN :startDate AND :endDate',
         {
-          startDate: filters.startDate,
-          endDate: filters.endDate,
+          startDate: storedTime(filters.startDate),
+          endDate: storedTime(filters.endDate),
         },
       );
     }
@@ -492,8 +493,8 @@ export class OrdersService {
       }).andWhere(
         'COALESCE(order.completedAt, order.createdAt) BETWEEN :startDate AND :endDate',
         {
-          startDate,
-          endDate,
+          startDate: storedTime(startDate),
+          endDate: storedTime(endDate),
         },
       );
       qb.andWhere('order.organizationId = :orgId', { orgId });
@@ -554,8 +555,8 @@ export class OrdersService {
           .andWhere(
             'COALESCE(order.completedAt, order.createdAt) BETWEEN :startDate AND :endDate',
             {
-              startDate,
-              endDate,
+              startDate: storedTime(startDate),
+              endDate: storedTime(endDate),
             },
           );
         qb.andWhere('order.organizationId = :orgId', { orgId });
@@ -1551,7 +1552,7 @@ export class OrdersService {
     organizationId: string | null,
     cashierId: string | null,
   ) {
-    const params: unknown[] = [startDate, endDate];
+    const params: unknown[] = [storedTime(startDate), storedTime(endDate)];
     const orgSql = organizationId
       ? `AND o."organizationId" = $${params.push(organizationId)}`
       : '';

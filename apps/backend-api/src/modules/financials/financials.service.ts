@@ -7,6 +7,7 @@ import { InventoryDelivery } from '../../entities/inventory-delivery.entity';
 import { Expense } from '../../entities/expense.entity';
 import { ProductEntity } from '../../entities/product.entity';
 import { SALE_STATUSES } from '../../common/sale-status';
+import { storedTime } from '../../common/stored-time';
 import {
   exchangedAtNaiveSql,
   FROZEN_RETURN_UNIT_COST_SQL,
@@ -74,6 +75,10 @@ export class FinancialsService {
   ) {
     const period = parseRange(startDate, endDate);
     const month = currentBusinessMonthRange();
+    const between = {
+      startDate: storedTime(period.startDate),
+      endDate: storedTime(period.endDate),
+    };
 
     this.logger.log(
       `Calculating P&L for org ${organizationId} from ${period.startDate} to ${period.endDate}`,
@@ -100,7 +105,7 @@ export class FinancialsService {
         })
         .andWhere(
           'COALESCE(order.completedAt, order.createdAt) BETWEEN :startDate AND :endDate',
-          period,
+          between,
         )
         .getRawOne(),
 
@@ -115,7 +120,10 @@ export class FinancialsService {
         .select('expense.type', 'type')
         .addSelect('SUM(expense.amount)', 'total')
         .where('expense.organizationId = :organizationId', { organizationId })
-        .andWhere('expense.expenseDate BETWEEN :startDate AND :endDate', period)
+        .andWhere(
+          'expense.expenseDate BETWEEN :startDate AND :endDate',
+          between,
+        )
         .groupBy('expense.type')
         .getRawMany(),
 
@@ -233,7 +241,7 @@ export class FinancialsService {
       })
       .andWhere(
         'COALESCE(order.completedAt, order.createdAt) BETWEEN :startDate AND :endDate',
-        { startDate, endDate },
+        { startDate: storedTime(startDate), endDate: storedTime(endDate) },
       )
       .groupBy(bucket)
       .setParameter('storedAsTz', this.storedTimeZone())
@@ -259,8 +267,8 @@ export class FinancialsService {
       this.storedTimeZone(),
       businessTimeZone(),
       organizationId,
-      startDate,
-      endDate,
+      storedTime(startDate),
+      storedTime(endDate),
     ];
     const soldSql = `
       SELECT TO_CHAR(
@@ -384,8 +392,8 @@ export class FinancialsService {
       .andWhere('delivery.deletedAt IS NULL')
       .andWhere('delivery.status = :status', { status: 'RECEIVED' })
       .andWhere('delivery.deliveryDate BETWEEN :startDate AND :endDate', {
-        startDate,
-        endDate,
+        startDate: storedTime(startDate),
+        endDate: storedTime(endDate),
       })
       .groupBy(bucket)
       .setParameter('storedAsTz', this.storedTimeZone())
@@ -438,8 +446,8 @@ export class FinancialsService {
       .andWhere('delivery.deletedAt IS NULL')
       .andWhere('delivery.status = :status', { status: 'RECEIVED' })
       .andWhere('delivery.deliveryDate BETWEEN :startDate AND :endDate', {
-        startDate,
-        endDate,
+        startDate: storedTime(startDate),
+        endDate: storedTime(endDate),
       })
       .getRawOne();
   }

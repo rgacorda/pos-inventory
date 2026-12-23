@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Expense } from '../../entities/expense.entity';
+import { storedTime } from '../../common/stored-time';
 
 @Injectable()
 export class ExpensesService {
@@ -23,8 +24,8 @@ export class ExpensesService {
       queryBuilder.andWhere(
         'expense.expenseDate BETWEEN :startDate AND :endDate',
         {
-          startDate: filters.startDate,
-          endDate: filters.endDate,
+          startDate: storedTime(filters.startDate),
+          endDate: storedTime(filters.endDate),
         },
       );
     }
@@ -77,8 +78,8 @@ export class ExpensesService {
       queryBuilder.andWhere(
         'expense.expenseDate BETWEEN :startDate AND :endDate',
         {
-          startDate: filters.startDate,
-          endDate: filters.endDate,
+          startDate: storedTime(filters.startDate),
+          endDate: storedTime(filters.endDate),
         },
       );
     }

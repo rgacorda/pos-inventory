@@ -7,6 +7,7 @@ import { UserEntity } from '../../entities/user.entity';
 import { InventoryDelivery } from '../../entities/inventory-delivery.entity';
 import { OrderStatus, PaymentStatus, UserRole } from '@pos/shared-types';
 import { SALE_STATUSES, SALE_STATUS_SQL } from '../../common/sale-status';
+import { storedTime } from '../../common/stored-time';
 import {
   exchangedAtNaiveSql,
   FROZEN_RETURN_UNIT_COST_SQL,
@@ -367,7 +368,7 @@ function saleWindowSql(scope: ProfitScope, params: unknown[]): string {
       AND ((COALESCE(o."completedAt", o."createdAt") AT TIME ZONE $1) AT TIME ZONE $2) < $4::timestamp
     `;
   }
-  params.push(scope.startDate, scope.endDate);
+  params.push(storedTime(scope.startDate), storedTime(scope.endDate));
   return `COALESCE(o."completedAt", o."createdAt") BETWEEN $1 AND $2`;
 }
 

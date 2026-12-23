@@ -23,6 +23,7 @@ import {
   moveRecordedStock,
 } from '../../common/moved-stock';
 import { saveOnce } from '../../common/client-request';
+import { storedTime } from '../../common/stored-time';
 import { pricingOf, recordPriceChanges } from '../../common/price-history';
 import type { StockActor } from '../../common/sale-stock';
 import {
@@ -129,8 +130,8 @@ export class InventoryDeliveriesService {
       queryBuilder.andWhere(
         'delivery.deliveryDate BETWEEN :startDate AND :endDate',
         {
-          startDate: filters.startDate,
-          endDate: filters.endDate,
+          startDate: storedTime(filters.startDate),
+          endDate: storedTime(filters.endDate),
         },
       );
     }
@@ -1183,8 +1184,8 @@ export class InventoryDeliveriesService {
       queryBuilder.andWhere(
         'delivery.deliveryDate BETWEEN :startDate AND :endDate',
         {
-          startDate: filters.startDate,
-          endDate: filters.endDate,
+          startDate: storedTime(filters.startDate),
+          endDate: storedTime(filters.endDate),
         },
       );
     }
