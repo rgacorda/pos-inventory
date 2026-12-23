@@ -11,7 +11,7 @@ import {
   simpleAverageMargin,
   summarizeMargins,
 } from '@pos/shared-utils';
-import { catalogChangesSince } from '../sync/catalog';
+import { changesSince } from '../sync/catalog';
 
 const wire = {
   cost: '11.25',
@@ -176,8 +176,8 @@ describe('category margins', () => {
 });
 
 it('downloads changes that were being saved during the last download', () => {
-  expect(catalogChangesSince('2026-01-01T00:01:00.000Z')).toEqual(
+  expect(changesSince('2026-01-01T00:01:00.000Z')).toEqual(
     new Date('2026-01-01T00:00:00.000Z'),
   );
-  expect(catalogChangesSince(undefined)).toBeNull();
+  expect(changesSince(undefined)).toBeNull();
 });

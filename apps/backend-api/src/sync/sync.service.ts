@@ -54,8 +54,8 @@ import { exchangeShouldRestoreStock } from '../common/sale-status';
 import { settleSaleLine } from '../common/sale-line';
 import {
   CatalogRow,
-  catalogChangesSince,
   catalogSyncMode,
+  changesSince,
   clampCatalogLimit,
   finiteInteger,
   parseOptionalCount,
@@ -626,14 +626,6 @@ export class SyncService {
               }),
             );
           }
-
-          if (pointsRedeemed > 0 || (pointsEarned && pointsEarned > 0)) {
-            await queryRunner.manager.update(
-              CustomerEntity,
-              { id: resolvedCustomerId },
-              { updatedAt: new Date() },
-            );
-          }
         }
 
         await queryRunner.commitTransaction();
@@ -688,6 +680,19 @@ export class SyncService {
     paymentDto: CreatePaymentDto,
     user?: any,
   ): Promise<SyncResultDto> {
+    // A lookup by an empty reference matches the first row in the table, so
+    // the money would be saved against an unrelated sale.
+    if (!paymentDto.posLocalId || !paymentDto.orderPosLocalId) {
+      this.logger.error(
+        `Refused payment ${paymentDto.posLocalId}: no sale reference`,
+      );
+      return {
+        posLocalId: paymentDto.posLocalId,
+        status: 'ERROR',
+        message: 'This payment does not say which sale it belongs to',
+      };
+    }
+
     try {
       // Check for duplicate using posLocalId (idempotent)
       const existing = await this.paymentRepository.findOne({
@@ -843,7 +848,7 @@ export class SyncService {
     const total = await this.customerRepository.count({
       where: { organizationId: orgId },
     });
-    const since = parseOptionalDate(input.since);
+    const since = changesSince(input.since);
     const localCount = parseOptionalCount(input.count);
     const scope = () =>
       this.customerRepository
@@ -862,7 +867,7 @@ export class SyncService {
       const changed = await this.customerRepository
         .createQueryBuilder('customer')
         .where('customer.organizationId = :orgId', { orgId })
-        .andWhere('customer.updatedAt > :since', { since })
+        .andWhere('customer.updatedAt > :since::timestamptz', { since })
         .getCount();
       if (changed === 0) {
         return {
@@ -874,7 +879,7 @@ export class SyncService {
         };
       }
       const rows = await scope()
-        .andWhere('customer.updatedAt > :since', { since })
+        .andWhere('customer.updatedAt > :since::timestamptz', { since })
         .orderBy('customer.name', 'ASC')
         .getMany();
       return {
@@ -933,7 +938,7 @@ export class SyncService {
     user?: { role?: string; organizationId?: string | null },
   ): Promise<ProductCatalogPageDto> {
     const limit = clampCatalogLimit(input.limit);
-    const since = catalogChangesSince(input.since);
+    const since = changesSince(input.since);
     const asOf = parseOptionalDate(input.asOf) ?? (await this.databaseNow());
     const cursor = input.cursor?.trim() || undefined;
     const continuing = Boolean(cursor);

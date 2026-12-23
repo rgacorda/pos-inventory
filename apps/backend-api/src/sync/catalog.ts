@@ -72,16 +72,17 @@ export function parseOptionalDate(value: unknown): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-const CATALOG_OVERLAP_MS = 60_000;
+const OVERLAP_MS = 60_000;
 
 /**
  * Looks a little further back than the last download. A change gets its time
  * before it is committed, so one being saved during that download was not
- * sent, yet looks older than it. Sending a product twice is harmless.
+ * sent, yet looks older than it. Sending a product or customer twice is
+ * harmless.
  */
-export function catalogChangesSince(value: unknown): Date | null {
+export function changesSince(value: unknown): Date | null {
   const since = parseOptionalDate(value);
-  return since && new Date(since.getTime() - CATALOG_OVERLAP_MS);
+  return since && new Date(since.getTime() - OVERLAP_MS);
 }
 
 export function parseOptionalCount(value: unknown): number | null {

@@ -3,6 +3,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { UserRole } from '@pos/shared-types';
 import request from 'supertest';
+import { hashSync } from 'bcrypt';
 import { DataSource } from 'typeorm';
 
 /**
@@ -268,5 +269,138 @@ suite(`date filters (e2e, server in ${process.env.TZ ?? 'local time'})`, () => {
     expect(await read('/inventory-returns', hour(-1, 1))).toHaveLength(1);
     expect(await read('/inventory-returns', hour(-9, -1))).toHaveLength(0);
     expect(await read('/inventory-returns', hour(1, 9))).toHaveLength(0);
+  });
+
+  describe('customers on the registers', () => {
+    let db: DataSource;
+    let customerId: string;
+    let points: number;
+
+    const minutes = (count: number) =>
+      new Date(Date.now() + count * 60000).toISOString();
+    /** What a register gets when it last downloaded the list at this time. */
+    const changesSince = async (since: string) =>
+      (await read('/pos/sync/customers', { since, count: 1 })).customers;
+    const buy = async (extra: object = {}) => {
+      const product = (await read('/products', {}))[0];
+      const { results } = await send(
+        '/pos/sync',
+        {
+          terminalId: 'T-TEST',
+          sentAt: new Date(),
+          payments: [],
+          orders: [
+            {
+              posLocalId: randomUUID(),
+              orderNumber: 'LOCAL',
+              terminalId: 'T-TEST',
+              customerId,
+              subtotal: 1000,
+              taxAmount: 0,
+              discountAmount: 0,
+              totalAmount: 1000,
+              completedAt: new Date().toISOString(),
+              items: [
+                {
+                  productId: product.id,
+                  sku: 'X',
+                  name: 'X',
+                  quantity: 1,
+                  unitPrice: 1000,
+                  taxRate: 0,
+                },
+              ],
+              ...extra,
+            },
+          ],
+        },
+        200,
+      );
+      expect(results.orders[0].status).toBe('SUCCESS');
+      return results.orders[0].serverId as string;
+    };
+
+    beforeAll(async () => {
+      db = app.get(DataSource);
+      customerId = (
+        await send('/customers', { name: 'Ana', phone: '09170000001' })
+      ).id;
+      await db.query(`UPDATE users SET password = $1`, [
+        hashSync('test1234', 4),
+      ]);
+    });
+
+    beforeEach(async () => {
+      points = 40;
+      await db.query(
+        `UPDATE customers SET "totalPoints" = $1, "updatedAt" = now() - interval '30 days'`,
+        [points],
+      );
+      expect(await changesSince(minutes(-5))).toEqual([]);
+    });
+
+    it.each<[string, () => Promise<unknown>, object]>([
+      ['a sale that earns points', () => buy(), { totalPoints: 42 }],
+      [
+        'a sale that uses points',
+        () => buy({ pointsRedeemed: 10, totalAmount: 400 }),
+        { totalPoints: 30 },
+      ],
+      [
+        'a voided sale',
+        async () => {
+          const id = await buy();
+          await db.query(
+            `UPDATE customers SET "updatedAt" = now() - interval '30 days'`,
+          );
+          await send(`/orders/${id}/void`, {});
+        },
+        { totalPoints: 40 },
+      ],
+      [
+        'a new name',
+        () =>
+          request(app.getHttpServer())
+            .put(`/customers/${customerId}`)
+            .set('Authorization', `Bearer ${token}`)
+            .send({ name: 'Ana Cruz' })
+            .expect(200),
+        { name: 'Ana Cruz', totalPoints: 40 },
+      ],
+      [
+        'points that expired',
+        async () => {
+          await db.query(
+            `INSERT INTO customer_point_transactions ("customerId", "organizationId", type, points, "expiresAt")
+             SELECT id, "organizationId", 'EARN', 15, now() - interval '3 days' FROM customers`,
+          );
+          await send('/customers/loyalty-settings/expire-now', {}, 200);
+        },
+        { totalPoints: 25 },
+      ],
+      [
+        'a points reset',
+        () =>
+          send('/customers/reset-all-points', { password: 'test1234' }, 200),
+        { totalPoints: 0 },
+      ],
+    ])('get %s', async (_name, change, expected) => {
+      const before = minutes(0);
+      await change();
+      expect(await changesSince(before)).toEqual([
+        expect.objectContaining(expected),
+      ]);
+      // Once downloaded, it is not sent again.
+      expect(await changesSince(minutes(5))).toEqual([]);
+    });
+
+    it('get a change that was still being saved during the last download', async () => {
+      await db.query(
+        `UPDATE customers SET "totalPoints" = 7, "updatedAt" = now() - interval '20 seconds'`,
+      );
+      expect(await changesSince(minutes(0))).toEqual([
+        expect.objectContaining({ totalPoints: 7 }),
+      ]);
+    });
   });
 });

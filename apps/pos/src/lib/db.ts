@@ -202,6 +202,13 @@ export class POSDatabase extends Dexie {
 
 export const db = new POSDatabase();
 
+/**
+ * When this register last downloaded the customer list. The first version of
+ * this key, "customersAsOf", could be kept while changes to points were missed,
+ * so the new name makes every register download the whole list once.
+ */
+const CUSTOMERS_AS_OF_KEY = "customersAsOf2";
+
 // Helper functions for common operations
 export const dbHelpers = {
   // Save a sale and its payment together. If either cannot be saved, neither
@@ -406,7 +413,7 @@ export const dbHelpers = {
   async getCustomersAsOf(): Promise<string | null> {
     const metadata = await db.syncMetadata
       .where("key")
-      .equals("customersAsOf")
+      .equals(CUSTOMERS_AS_OF_KEY)
       .first();
 
     return metadata?.value ?? null;
@@ -415,7 +422,7 @@ export const dbHelpers = {
   async setCustomersAsOf(asOf: string) {
     const existing = await db.syncMetadata
       .where("key")
-      .equals("customersAsOf")
+      .equals(CUSTOMERS_AS_OF_KEY)
       .first();
 
     if (existing) {
@@ -425,7 +432,7 @@ export const dbHelpers = {
       });
     } else {
       await db.syncMetadata.add({
-        key: "customersAsOf",
+        key: CUSTOMERS_AS_OF_KEY,
         value: asOf,
         updatedAt: new Date(),
       });

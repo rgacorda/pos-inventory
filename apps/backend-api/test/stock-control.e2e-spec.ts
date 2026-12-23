@@ -296,6 +296,55 @@ suite('stock control (e2e)', () => {
       ]);
     });
 
+    it('refuses a payment that does not say which sale it belongs to', async () => {
+      const order = sale([[await addProduct(5), 1]]);
+      const payment = {
+        posLocalId: randomUUID(),
+        orderPosLocalId: order.posLocalId,
+        terminalId: 'T-TEST',
+        method: 'CASH',
+        amount: 15,
+        processedAt: new Date(),
+      };
+      const pay = async (extra: object) =>
+        (
+          await as('CASHIER')
+            .post('/pos/sync', {
+              terminalId: 'T-TEST',
+              orders: [],
+              payments: [{ ...payment, ...extra }],
+              sentAt: new Date(),
+            })
+            .expect(200)
+        ).body.results.payments[0];
+      const saved = () =>
+        db.query(
+          `SELECT o."posLocalId" AS sale, p.amount::float AS amount
+           FROM payments p JOIN orders o ON o.id = p."orderId"`,
+        );
+      await db.query('DELETE FROM payments');
+      await sync(order);
+      for (const missing of [
+        { orderPosLocalId: undefined },
+        { orderPosLocalId: null },
+        { orderPosLocalId: '' },
+      ]) {
+        const result = await pay(missing);
+        expect(result).toMatchObject({
+          posLocalId: payment.posLocalId,
+          status: 'ERROR',
+        });
+        // "WAITING" would make the register keep trying.
+        expect(result.message).not.toContain('WAITING');
+      }
+      expect(await saved()).toEqual([]);
+      expect((await pay({})).status).toBe('SUCCESS');
+      // Without its own number it would pass for the payment saved above.
+      expect((await pay({ posLocalId: undefined })).status).toBe('ERROR');
+      expect((await pay({})).status).toBe('DUPLICATE');
+      expect(await saved()).toEqual([{ sale: order.posLocalId, amount: 15 }]);
+    });
+
     it('accepts a sale at zero stock and records the shortage', async () => {
       const id = await addProduct(0);
       const orderId = await sell([[id, 3]]);
