@@ -67,12 +67,14 @@ The four-digit PIN is asked before removing an item, clearing the order, adding 
 | Tab | Shows |
 | --- | --- |
 | Shortages | Sales that took more than the recorded stock |
-| Problems | Products priced below cost, and sales that brought in less than their cost |
+| Problems | Products priced below cost, products sold without any markup, and sales that brought in less than their cost |
 | Duplicates | Products that may have been entered twice |
 | Edited | Products and deliveries that somebody changed |
 | Archive | Archived products, deliveries, and returns, to restore or delete |
 
 Managers only see Shortages.
+
+**Sold without markup** (in Problems) lists the products whose selling price was the same as their cost when they were sold, for the chosen dates. Voided sales, manual items, and sales with no recorded cost are left out. Sales below cost have their own list.
 
 **How duplicates are found**
 

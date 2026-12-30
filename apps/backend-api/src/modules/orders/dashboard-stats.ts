@@ -109,6 +109,20 @@ export interface BelowCostLine {
   productCost: number | null;
 }
 
+/** A product sold for exactly what it cost, so its sales earned nothing. */
+export interface AtCostProduct {
+  productId: string;
+  name: string;
+  sku: string;
+  quantity: number;
+  orders: number;
+  /** Price of the last of these sales, which was also the cost. */
+  unitCost: number;
+  collected: number;
+  lastOrderId: string;
+  lastOrderNumber: string;
+}
+
 /** An order whose amount collected is below the cost saved on its items. */
 export interface LossOrder {
   orderId: string;
@@ -443,6 +457,72 @@ async function queryBelowCostLines(
     loss: money(rowField(row, 'loss')),
     packQuantity: optionalNumber(rowField(row, 'packQuantity')),
     productCost: optionalNumber(rowField(row, 'productCost')),
+  }));
+}
+
+/**
+ * Products sold without any markup. Sales below cost are listed apart, and a
+ * sale with no recorded cost is left out, since its markup is not known.
+ *
+ * The register rounds the amount due up to a whole peso and puts the cents on
+ * one line, so an item priced at its cost of 9.83 is saved as sold for 10.00.
+ * Less than a peso over the cost is that rounding when the product is still
+ * priced at that cost. Otherwise it may be the real profit on a small item.
+ */
+export async function loadAtCostProducts(
+  dataSource: DataSource,
+  user: DashboardUser,
+  scope: ProfitScope,
+): Promise<AtCostProduct[]> {
+  const params: unknown[] = [];
+  const windowSql = saleWindowSql(scope, params);
+  const orgSql = orgAndCashierSql(user, params);
+  const latest = (column: string) =>
+    `(ARRAY_AGG(${column} ORDER BY COALESCE(o."completedAt", o."createdAt") DESC, i.id))[1]`;
+  const rows = await dataSource.query<Array<Record<string, unknown>>>(
+    `
+    SELECT i."productId" AS "productId",
+           ${latest('i.name')} AS name,
+           ${latest('i.sku')} AS sku,
+           SUM(i.quantity) AS quantity,
+           COUNT(DISTINCT o.id) AS orders,
+           ${latest('i."unitCost"')} AS "unitCost",
+           SUM(i.subtotal) AS collected,
+           ${latest('o.id')} AS "lastOrderId",
+           ${latest('o."orderNumber"')} AS "lastOrderNumber"
+    FROM "order_items" i
+    INNER JOIN "orders" o ON o.id = i."orderId"
+    LEFT JOIN "products" p ON p.id::text = i."productId"
+    WHERE o."status"::text IN (${SALE_STATUS_SQL})
+      AND ${windowSql}
+      AND i.quantity > 0
+      AND i."unitCost" > 0
+      AND (
+        i."unitPrice" = i."unitCost"
+        OR (
+          i."unitPrice" > i."unitCost"
+          AND i.subtotal - i.quantity * i."unitCost" < 1
+          AND p.price = i."unitCost"
+        )
+      )
+      AND COALESCE(i."productId", '') <> ''
+      AND i."productId" NOT LIKE 'manual-%'
+      ${orgSql}
+    GROUP BY i."productId"
+    ORDER BY SUM(i.subtotal) DESC, i."productId"
+    `,
+    params,
+  );
+  return rows.map((row) => ({
+    productId: text(row.productId),
+    name: text(row.name, 'Unnamed item'),
+    sku: text(row.sku),
+    quantity: count(row.quantity),
+    orders: count(row.orders),
+    unitCost: money(row.unitCost),
+    collected: money(row.collected),
+    lastOrderId: text(row.lastOrderId),
+    lastOrderNumber: text(row.lastOrderNumber, 'Order'),
   }));
 }
 

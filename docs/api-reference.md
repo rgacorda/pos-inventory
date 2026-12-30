@@ -202,7 +202,7 @@ Errors look like this. `message` is a list when several fields are wrong:
 | `GET /financials/report` | Sales, costs, profit, and daily figures | Admin, Manager |
 | `GET /financials/products` | What each product earned, and its stock | Admin, Manager |
 | `GET /financials/activity` | Busy hours, cashiers, terminals, and payment methods | Admin, Manager |
-| `GET /financials/problems` | Sales that brought in less than their cost | Admin, Manager |
+| `GET /financials/problems` | Sales that brought in less than their cost, and products sold at their cost | Admin, Manager |
 
 ## Store administration
 

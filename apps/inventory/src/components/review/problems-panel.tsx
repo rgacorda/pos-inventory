@@ -10,6 +10,10 @@ import {
   type CatalogProductPrice,
   type LossOrder,
 } from "@/components/below-cost-lines";
+import {
+  SoldAtCostCard,
+  type AtCostProduct,
+} from "@/components/review/sold-at-cost-card";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -23,6 +27,7 @@ export function ProblemsPanel() {
   const [endDate, setEndDate] = useState<Date>(() => endOfDay(new Date()));
   const [lines, setLines] = useState<BelowCostLine[]>([]);
   const [orders, setOrders] = useState<LossOrder[]>([]);
+  const [atCost, setAtCost] = useState<AtCostProduct[]>([]);
   const [products, setProducts] = useState<CatalogProductPrice[]>([]);
   const [productsReady, setProductsReady] = useState(false);
 
@@ -59,6 +64,7 @@ export function ProblemsPanel() {
         if (cancelled) return;
         setLines(problems.belowCost ?? []);
         setOrders(problems.lossOrders ?? []);
+        setAtCost(problems.atCost ?? []);
       } catch (error) {
         if (!cancelled) {
           showErrorFromException(error, ERROR_MESSAGES.LOAD_FAILED("problems"));
@@ -73,22 +79,23 @@ export function ProblemsPanel() {
     };
   }, [startDate, endDate]);
 
+  const updateProduct = (saved: CatalogProductPrice) =>
+    setProducts((current) =>
+      current.map((product) =>
+        product.id === saved.id ? { ...product, ...saved } : product,
+      ),
+    );
+
   return (
     <div className="space-y-6" aria-busy={loading}>
       <p className="text-muted-foreground">
-        Products whose current price is below cost, and the sales that collected less than their item cost.
+        Products whose current price is below cost, products sold without any markup, and the sales that collected less than their item cost.
       </p>
 
       <MispricedProductsCard
         products={products}
         ready={productsReady}
-        onUpdated={(saved) =>
-          setProducts((current) =>
-            current.map((product) =>
-              product.id === saved.id ? { ...product, ...saved } : product,
-            ),
-          )
-        }
+        onUpdated={updateProduct}
       />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
@@ -154,6 +161,12 @@ export function ProblemsPanel() {
             lines={lines}
             products={products}
             productsReady={productsReady}
+          />
+          <SoldAtCostCard
+            rows={atCost}
+            products={products}
+            productsReady={productsReady}
+            onUpdated={updateProduct}
           />
           <BelowCostCard
             lines={lines}

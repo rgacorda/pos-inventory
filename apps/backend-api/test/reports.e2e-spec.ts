@@ -18,6 +18,8 @@ suite('reports (e2e)', () => {
   let app: INestApplication;
   let db: DataSource;
   const tokens: Record<string, string> = {};
+  let thinIds: { atCost: string; cents: string };
+  let lastAtCostOrder: string;
 
   /** Noon in the shop, this many days ago. */
   const noon = (daysAgo: number) => new Date(`${day(daysAgo)}T12:00:00+08:00`);
@@ -73,28 +75,30 @@ suite('reports (e2e)', () => {
         const { accessToken } = await app.get(AuthService).issueSession(id);
         return { id, accessToken };
       };
-      const product = (sku: string, stock: number) =>
+      const product = (sku: string, stock: number, price = 15, cost = 10) =>
         insert(
-          `products (sku, name, price, cost, "stockQuantity", "organizationId", "createdAt") VALUES ($1, $1, 15, 10, $2, $3, now() - interval '1 year')`,
-          [sku, stock, org],
+          `products (sku, name, price, cost, "stockQuantity", "organizationId", "createdAt") VALUES ($1, $1, $4, $5, $2, $3, now() - interval '1 year')`,
+          [sku, stock, org, price, cost],
         );
       const sell = async (
         daysAgo: number,
-        lines: Array<[id: string, quantity: number, cost: number | null]>,
+        lines: Array<
+          [id: string, quantity: number, cost: number | null, price?: number]
+        >,
         { status = 'SYNCED', cashier = null as string | null } = {},
       ) => {
         const total = lines.reduce(
-          (sum, [, quantity]) => sum + quantity * 15,
+          (sum, [, quantity, , price = 15]) => sum + quantity * price,
           0,
         );
         const order = await insert(
           `orders ("orderNumber", "posLocalId", "organizationId", "cashierId", subtotal, "taxAmount", "totalAmount", status, "completedAt") VALUES ($1, $1, $2, $3, $4, 0, $4, $5, $6)`,
           [randomUUID(), org, cashier, total, status, noon(daysAgo)],
         );
-        for (const [id, quantity, cost] of lines) {
+        for (const [id, quantity, cost, price = 15] of lines) {
           await insert(
-            `order_items ("orderId", "productId", sku, name, quantity, "unitPrice", "unitCost", "taxRate", subtotal, total) VALUES ($1, $2, 'X', 'X', $3, 15, $4, 0, $5, $5)`,
-            [order, id, quantity, cost, quantity * 15],
+            `order_items ("orderId", "productId", sku, name, quantity, "unitPrice", "unitCost", "taxRate", subtotal, total) VALUES ($1, $2, 'X', 'X', $3, $6, $4, 0, $5, $5)`,
+            [order, id, quantity, cost, quantity * price, price],
           );
         }
         return order;
@@ -109,6 +113,31 @@ suite('reports (e2e)', () => {
     const other = await shop('other');
     tokens.other = (await other.user(UserRole.ADMIN)).accessToken;
     await other.sell(5, [[await other.product('THEIRS', 5), 100, 10]]);
+
+    // Sold at cost, next to sales that look like it and are not.
+    const thin = await shop('thin');
+    tokens.thin = (await thin.user(UserRole.ADMIN)).accessToken;
+    const atCost = await thin.product('AT-COST', 50, 10, 10);
+    const cents = await thin.product('CENTS', 50, 9.83, 9.83);
+    const candy = await thin.product('CANDY', 50, 2, 1.5);
+    const markedUp = await thin.product('MARKED-UP', 50);
+    thinIds = { atCost, cents };
+    await thin.sell(20, [[atCost, 100, 10, 10]]);
+    await thin.sell(5, [[atCost, 2, 10, 10]]);
+    lastAtCostOrder = await thin.sell(4, [
+      [atCost, 3, 10, 10],
+      [markedUp, 1, 10],
+      ['manual-1', 1, 10, 10],
+    ]);
+    await thin.sell(3, [[atCost, 40, 10, 10]], { status: 'VOID' });
+    // Three at 9.83 come to 29.49, which the register rounds up to 30.
+    await thin.sell(3, [[cents, 3, 9.83, 10]]);
+    await thin.sell(3, [[candy, 1, 1.5, 2]]);
+    await thin.sell(3, [[markedUp, 1, 10, 8]]);
+    await thin.sell(3, [
+      [markedUp, 1, null, 10],
+      [markedUp, 1, 0, 0],
+    ]);
 
     const steady = await main.product('STEADY', 6);
     const soldOut = await main.product('SOLD-OUT', 0);
@@ -254,6 +283,29 @@ suite('reports (e2e)', () => {
       voids: 1,
       voidAmount: 105,
     });
+  });
+
+  it('lists the products sold without any markup', async () => {
+    const { atCost, belowCost } = await read('problems', 'thin');
+    expect(atCost).toEqual([
+      expect.objectContaining({
+        productId: thinIds.atCost,
+        quantity: 5,
+        orders: 2,
+        unitCost: 10,
+        collected: 50,
+        lastOrderId: lastAtCostOrder,
+      }),
+      expect.objectContaining({
+        productId: thinIds.cents,
+        quantity: 3,
+        orders: 1,
+        unitCost: 9.83,
+        collected: 30,
+      }),
+    ]);
+    expect(belowCost).toHaveLength(1);
+    expect((await read('problems')).atCost).toEqual([]);
   });
 
   it('keeps shops apart and cashiers out', async () => {

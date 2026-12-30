@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { loadProfitGaps } from '../orders/dashboard-stats';
+import { loadAtCostProducts, loadProfitGaps } from '../orders/dashboard-stats';
 import { ProductEntity } from '../../entities/product.entity';
 import { SALE_STATUS_SQL } from '../../common/sale-status';
 import { storedTime } from '../../common/stored-time';
@@ -535,13 +535,25 @@ export class FinancialsService {
     };
   }
 
-  /** Sale lines and orders that collected less than their cost. */
-  getProblems(organizationId: string, startDate: string, endDate: string) {
-    return loadProfitGaps(
-      this.dataSource,
-      { organizationId },
-      { kind: 'range', ...parseRange(startDate, endDate) },
-    );
+  /**
+   * Sale lines and orders that collected less than their cost, and products
+   * that were sold at their cost.
+   */
+  async getProblems(
+    organizationId: string,
+    startDate: string,
+    endDate: string,
+  ) {
+    const user = { organizationId };
+    const scope = {
+      kind: 'range' as const,
+      ...parseRange(startDate, endDate),
+    };
+    const [gaps, atCost] = await Promise.all([
+      loadProfitGaps(this.dataSource, user, scope),
+      loadAtCostProducts(this.dataSource, user, scope),
+    ]);
+    return { ...gaps, atCost };
   }
 
   /**
