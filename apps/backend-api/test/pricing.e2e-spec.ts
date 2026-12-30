@@ -277,6 +277,112 @@ suite('pricing (e2e)', () => {
       });
     });
 
+    describe('saving all at once', () => {
+      const item = (
+        productId: string,
+        changes: Array<[string, number, number]>,
+        expectedCost = 10,
+      ) => ({
+        productId,
+        expectedCost,
+        changes: changes.map(([format, expectedPrice, newPrice]) => ({
+          format,
+          expectedPrice,
+          newPrice,
+        })),
+      });
+      const saveAll = (products: object[], role = 'ADMIN', extra = {}) =>
+        as(role).post('/pricing/prices', { products, ...extra });
+
+      it('saves every product as one entry in the history', async () => {
+        const first = await addProduct({ packQuantity: 10, packPrice: 140 });
+        const second = await addProduct({ price: 20 });
+        const [{ now }] = await db.query(`SELECT localtimestamp AS now`);
+        const response = await saveAll(
+          [
+            item(first, [
+              ['UNIT', 15, 16],
+              ['PACK', 140, 150],
+            ]),
+            item(second, [['UNIT', 20, 22.5]]),
+          ],
+          'MANAGER',
+          { note: 'New year prices' },
+        ).expect(201);
+        expect(
+          Object.fromEntries(
+            response.body.map((row: any) => [row.id, Number(row.price)]),
+          ),
+        ).toEqual({ [first]: 16, [second]: 22.5 });
+        expect(await productRow(first)).toMatchObject({
+          price: '16.00',
+          packPrice: '150.00',
+          cost: '10.00',
+          stockQuantity: 50,
+        });
+        const saved = await productRow(second);
+        expect(saved.price).toBe('22.50');
+        // Registers download what changed since their last sync.
+        expect(saved.updatedAt.getTime()).toBeGreaterThanOrEqual(now.getTime());
+        const rows = [...(await historyOf(first)), ...(await historyOf(second))];
+        expect(rows).toHaveLength(3);
+        expect(new Set(rows.map((row) => row.batchId)).size).toBe(1);
+        expect(new Set(rows.map((row) => row.note))).toEqual(
+          new Set(['New year prices']),
+        );
+      });
+
+      it('saves none when one no longer matches, and names every problem', async () => {
+        const good = await addProduct();
+        const moved = await addProduct({ name: 'Moved price', price: 18 });
+        const costlier = await addProduct({ name: 'New cost', cost: 12 });
+        const { body } = await saveAll([
+          item(good, [['UNIT', 15, 16]]),
+          item(moved, [['UNIT', 15, 16]]),
+          item(costlier, [['UNIT', 15, 16]]),
+        ]).expect(409);
+        expect(body.message).toContain('No prices were changed.');
+        expect(body.message).toContain('Moved price was changed to ₱18.00');
+        expect(body.message).toContain('The cost of New cost changed to ₱12.00');
+        expect(await productRow(good)).toMatchObject({
+          price: '15.00',
+          editHistory: null,
+        });
+        expect(await historyOf(good)).toEqual([]);
+      });
+
+      it('refuses prices below cost, repeats, archived products, and cashiers', async () => {
+        const id = await addProduct();
+        const archived = await addProduct({ deletedAt: new Date() });
+        const change = item(id, [['UNIT', 15, 16]]);
+        await saveAll([]).expect(400);
+        await saveAll([change, change]).expect(400);
+        await saveAll([change], 'CASHIER').expect(403);
+        await saveAll([item(id, [['UNIT', 15, 9.99]])]).expect(409);
+        await saveAll([change, item(archived, [['UNIT', 15, 16]])]).expect(409);
+        await saveAll([change, item(randomUUID(), [['UNIT', 15, 16]])]).expect(
+          409,
+        );
+        expect((await productRow(id)).price).toBe('15.00');
+      });
+
+      it('does not deadlock when two people save the same products', async () => {
+        const ids = await Promise.all(
+          Array.from({ length: 20 }, () => addProduct()),
+        );
+        const responses = await Promise.all(
+          [ids, [...ids].reverse()].map((list, index) =>
+            saveAll(list.map((id) => item(id, [['UNIT', 15, 16 + index]]))),
+          ),
+        );
+        expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
+        const prices = await Promise.all(
+          ids.map(async (id) => (await productRow(id)).price),
+        );
+        expect(new Set(prices).size).toBe(1);
+      });
+    });
+
     it('lets one of two people win and tells the other', async () => {
       const id = await addProduct();
       const responses = await Promise.all(

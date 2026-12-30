@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsIn,
   IsInt,
@@ -36,7 +37,7 @@ export class PriceEditDto {
   newPrice: number;
 }
 
-export class ChangePricesDto {
+class ProductPricesDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(PRICE_FORMATS.length)
@@ -47,7 +48,30 @@ export class ChangePricesDto {
   /** The unit cost the new margins were worked out from. */
   @IsNumber(MONEY)
   expectedCost: number;
+}
 
+export class ChangePricesDto extends ProductPricesDto {
+  @IsString()
+  @MaxLength(1000)
+  @IsOptional()
+  note?: string;
+}
+
+export class ListedProductPricesDto extends ProductPricesDto {
+  @IsUUID()
+  productId: string;
+}
+
+export class ChangeAllPricesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(10_000)
+  @ArrayUnique((item: ListedProductPricesDto) => item.productId)
+  @ValidateNested({ each: true })
+  @Type(() => ListedProductPricesDto)
+  products: ListedProductPricesDto[];
+
+  /** Saved with every price. */
   @IsString()
   @MaxLength(1000)
   @IsOptional()

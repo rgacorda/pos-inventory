@@ -83,6 +83,16 @@ export interface PricingProduct {
   supplier: { id: string; name: string } | null;
 }
 
+/** New prices of one product, with the price and cost they were typed for. */
+export interface ProductPriceEdit {
+  expectedCost: number;
+  changes: Array<{
+    format: PriceFormat;
+    expectedPrice: number;
+    newPrice: number;
+  }>;
+}
+
 export type PriceChangeMethod =
   | "MANUAL"
   | "PRODUCT_FORM"
@@ -485,20 +495,21 @@ class APIClient {
 
   async changePrices(
     productId: string,
-    data: {
-      expectedCost: number;
-      changes: Array<{
-        format: PriceFormat;
-        expectedPrice: number;
-        newPrice: number;
-      }>;
-      note?: string;
-    },
+    data: ProductPriceEdit & { note?: string },
   ): Promise<Partial<PricingProduct>> {
     const response = await this.client.post(
       `/pricing/products/${productId}/prices`,
       data,
     );
+    return response.data;
+  }
+
+  /** Saves all of them or none. */
+  async changeAllPrices(data: {
+    products: Array<ProductPriceEdit & { productId: string }>;
+    note?: string;
+  }): Promise<Array<Partial<PricingProduct> & { id: string }>> {
+    const response = await this.client.post("/pricing/prices", data);
     return response.data;
   }
 

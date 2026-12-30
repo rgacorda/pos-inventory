@@ -172,6 +172,7 @@ npm run dev:super-admin # Super Admin → http://localhost:3003
   - Stock: What to reorder, how many days of stock are left, and what has stopped selling
   - Financials: Profit & loss, expenses, purchases, and inventory value
   - Hours & staff: Busy hours, cashiers, terminals, and payment methods
+- **Price & Margin**: Prices, margins, and markups of every product. New prices can be saved one product at a time or all at once (all or none)
 - **Terminals Management**: Register/manage POS terminals, sync status, manual sync trigger
 - **Organization Settings**: View/edit organization details (ADMIN only)
 

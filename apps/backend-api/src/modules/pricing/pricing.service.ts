@@ -1,6 +1,8 @@
+import { randomUUID } from 'crypto';
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -28,6 +30,7 @@ import {
 } from '../../entities/price-change.entity';
 import { ProductEntity } from '../../entities/product.entity';
 import {
+  ChangeAllPricesDto,
   ChangePricesDto,
   ListPriceChangesDto,
   MarginThresholdsDto,
@@ -36,6 +39,9 @@ import {
 import { formatLabel, peso, priceEdit } from './price-edit';
 
 type RequestUser = StockActor & { organizationId?: string | null };
+
+/** Products explained in a refusal. The rest are only counted. */
+const EXPLAINED = 3;
 
 const RULE_LABELS: Record<BulkPricingRule, string> = {
   INCLUDED: 'Included',
@@ -85,27 +91,84 @@ export class PricingService {
   }
 
   async changePrices(id: string, dto: ChangePricesDto, user: RequestUser) {
-    const formats = dto.changes.map((change) => change.format);
+    return this.productRows.manager.transaction((manager) =>
+      this.changeProduct(manager, id, dto, user, { note: dto.note }),
+    );
+  }
+
+  /**
+   * Saves the prices of several products, all of them or none, as one batch in
+   * the history.
+   */
+  async changeAllPrices(dto: ChangeAllPricesDto, user: RequestUser) {
+    const details = { note: dto.note, batchId: randomUUID() };
+    // In id order like every sale, so the two cannot block each other.
+    const products = [...dto.products].sort((a, b) =>
+      a.productId < b.productId ? -1 : 1,
+    );
+    return this.productRows.manager.transaction(async (manager) => {
+      const saved: Array<Awaited<ReturnType<typeof this.applyPrices>>> = [];
+      const problems: string[] = [];
+      for (const item of products) {
+        try {
+          saved.push(
+            await this.changeProduct(
+              manager,
+              item.productId,
+              item,
+              user,
+              details,
+            ),
+          );
+        } catch (error) {
+          // Go on, so one refusal names everything that has to be checked.
+          if (!(error instanceof HttpException)) throw error;
+          problems.push(error.message);
+        }
+      }
+      if (problems.length > 0) {
+        const more = problems.length - EXPLAINED;
+        throw new ConflictException(
+          `No prices were changed. ${problems.slice(0, EXPLAINED).join(' ')}${more > 0 ? ` ${more} more could not be saved.` : ''}`,
+        );
+      }
+      return saved;
+    });
+  }
+
+  /** Checks one product against what was on screen, then saves its prices. */
+  private async changeProduct(
+    manager: EntityManager,
+    id: string,
+    {
+      changes,
+      expectedCost,
+    }: Pick<ChangePricesDto, 'changes' | 'expectedCost'>,
+    user: RequestUser,
+    details: { note?: string; batchId?: string },
+  ) {
+    const formats = changes.map((change) => change.format);
     if (new Set(formats).size !== formats.length) {
       throw new BadRequestException('Each price can only be changed once');
     }
-    const organizationId = requireOrganizationId(user);
-    return this.productRows.manager.transaction(async (manager) => {
-      const product = await this.lockEditable(manager, id, organizationId);
-      if (pricingUnitCost(Number(product.cost)) !== dto.expectedCost) {
-        throw new ConflictException(
-          `The cost of ${product.name} changed to ${peso(product.cost)} while you were editing. Check the new margin and save again.`,
-        );
-      }
-      const prices = new Map<PriceFormat, number>();
-      for (const change of dto.changes) {
-        this.assertCurrentPrice(product, change.format, change.expectedPrice);
-        prices.set(change.format, change.newPrice);
-      }
-      return this.applyPrices(manager, product, prices, user, {
-        method: 'MANUAL',
-        note: dto.note,
-      });
+    const product = await this.lockEditable(
+      manager,
+      id,
+      requireOrganizationId(user),
+    );
+    if (pricingUnitCost(Number(product.cost)) !== expectedCost) {
+      throw new ConflictException(
+        `The cost of ${product.name} changed to ${peso(product.cost)} while you were editing. Check the new margin and save again.`,
+      );
+    }
+    const prices = new Map<PriceFormat, number>();
+    for (const change of changes) {
+      this.assertCurrentPrice(product, change.format, change.expectedPrice);
+      prices.set(change.format, change.newPrice);
+    }
+    return this.applyPrices(manager, product, prices, user, {
+      method: 'MANUAL',
+      ...details,
     });
   }
 
@@ -157,6 +220,7 @@ export class PricingService {
     details: {
       method: PriceChangeMethod;
       note?: string;
+      batchId?: string;
       restoredFromId?: string;
     },
   ) {
@@ -170,7 +234,13 @@ export class PricingService {
       ...patch,
       editHistory: this.withEdit(product, edits, user),
     };
-    await manager.update(ProductEntity, { id: product.id }, update);
+    await manager.update(
+      ProductEntity,
+      { id: product.id },
+      // The default is when the transaction began, and a register may have
+      // downloaded the catalog since then.
+      { ...update, updatedAt: () => 'clock_timestamp()' },
+    );
     Object.assign(product, update);
     await recordPriceChanges(manager, before, product, {
       ...details,

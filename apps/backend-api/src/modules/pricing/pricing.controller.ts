@@ -22,6 +22,7 @@ import {
   SalesPeriodDto,
 } from './dto/bulk-pricing.dto';
 import {
+  ChangeAllPricesDto,
   ChangePricesDto,
   ListPriceChangesDto,
   MarginThresholdsDto,
@@ -41,6 +42,11 @@ export class PricingController {
   @Get('products')
   products(@CurrentUser() user: any) {
     return this.service.products(user);
+  }
+
+  @Post('prices')
+  changeAllPrices(@Body() dto: ChangeAllPricesDto, @CurrentUser() user: any) {
+    return this.service.changeAllPrices(dto, user);
   }
 
   @Post('products/:id/prices')

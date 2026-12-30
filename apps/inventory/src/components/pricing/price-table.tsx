@@ -59,6 +59,7 @@ import {
   showErrorFromException,
   showSuccessToast,
 } from "@/lib/toast-utils";
+import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
 const ALL = "ALL";
@@ -171,7 +172,8 @@ export function PriceTable({
   const [level, setLevel] = useState<MarginLevel | typeof ALL>(ALL);
   const [sort, setSort] = useState<Sort>(lowOnly ? "lowest" : "name");
   const [page, setPage] = useState(1);
-  const [confirming, setConfirming] = useState<PricingProduct | null>(null);
+  /** The products whose new prices are about to be saved. */
+  const [confirming, setConfirming] = useState<PricingProduct[] | null>(null);
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -249,43 +251,76 @@ export function PriceTable({
   const currentPage = Math.min(page, lastPage);
   const visible = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
-  const editsOf = (product: PricingProduct) =>
-    productPricing(product).flatMap((entry) => {
-      const edit = readEdit(entry, drafts[product.id]?.[entry.format]);
+  const editsOf = (product: PricingProduct) => {
+    const typed = drafts[product.id];
+    if (!typed) return [];
+    return productPricing(product).flatMap((entry) => {
+      const edit = readEdit(entry, typed[entry.format]);
       return edit ? [edit] : [];
     });
+  };
   const unsaved = products.filter((product) => editsOf(product).length > 0);
+  const needFixing = unsaved.filter((product) =>
+    editsOf(product).some((edit) => edit.error),
+  );
+  const ready = unsaved.filter((product) => !needFixing.includes(product));
 
   const filter = <T,>(set: (value: T) => void) => (value: T) => {
     set(value);
     setPage(1);
   };
 
-  const discard = (id: string) =>
+  const discard = (ids: string[]) =>
     setDrafts((current) => {
       const next = { ...current };
-      delete next[id];
+      for (const id of ids) delete next[id];
       return next;
     });
 
-  const edits = confirming ? editsOf(confirming) : [];
+  const askToSave = (chosen: PricingProduct[]) => {
+    setNote("");
+    setConfirming(chosen);
+  };
+  const single = confirming?.length === 1 ? confirming[0] : null;
+  const edits = (confirming ?? []).flatMap((product) =>
+    editsOf(product).map((edit) => ({ ...edit, product })),
+  );
 
   async function save() {
     if (!confirming) return;
     setSaving(true);
     try {
-      const saved = await apiClient.changePrices(confirming.id, {
-        expectedCost: Number(confirming.cost) || 0,
-        changes: edits.map(({ pricing, newPrice }) => ({
+      const reason = note.trim() || undefined;
+      const entries = confirming.map((product) => ({
+        productId: product.id,
+        expectedCost: Number(product.cost) || 0,
+        changes: editsOf(product).map(({ pricing, newPrice }) => ({
           format: pricing.format,
           expectedPrice: pricing.price,
           newPrice,
         })),
-        note: note.trim() || undefined,
-      });
-      onSaved(confirming.id, saved);
-      discard(confirming.id);
-      showSuccessToast(`New prices saved for ${confirming.name}`);
+      }));
+      if (single) {
+        const { expectedCost, changes } = entries[0];
+        onSaved(
+          single.id,
+          await apiClient.changePrices(single.id, {
+            expectedCost,
+            changes,
+            note: reason,
+          }),
+        );
+      } else {
+        const saved = await apiClient.changeAllPrices({
+          products: entries,
+          note: reason,
+        });
+        for (const prices of saved) onSaved(prices.id, prices);
+      }
+      discard(confirming.map((product) => product.id));
+      showSuccessToast(
+        `New prices saved for ${single ? single.name : `${confirming.length} products`}`,
+      );
       setConfirming(null);
     } catch (error) {
       showErrorFromException(error, ERROR_MESSAGES.UPDATE_FAILED("price"));
@@ -445,18 +480,29 @@ export function PriceTable({
       </div>
 
       {unsaved.length > 0 ? (
-        <p className="text-sm font-medium" role="status">
-          {unsaved.length === 1
-            ? `Unsaved prices on ${unsaved[0].name}.`
-            : `Unsaved prices on ${unsaved.length} products.`}{" "}
-          <Button
-            variant="link"
-            className="h-auto p-0"
-            onClick={() => setDrafts({})}
-          >
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-muted/40 px-4 py-2">
+          <p className="mr-auto text-sm font-medium" role="status">
+            {unsaved.length === 1
+              ? `Unsaved prices on ${unsaved[0].name}.`
+              : `Unsaved prices on ${unsaved.length} products.`}
+            {needFixing.length > 0 ? (
+              <span className="text-red-600">
+                {" "}
+                {needFixing.length} cannot be saved yet.
+              </span>
+            ) : null}
+          </p>
+          <Button size="sm" variant="ghost" onClick={() => setDrafts({})}>
             Discard all
           </Button>
-        </p>
+          <Button
+            size="sm"
+            disabled={ready.length === 0}
+            onClick={() => askToSave(ready)}
+          >
+            Save all
+          </Button>
+        </div>
       ) : null}
 
       <Card>
@@ -510,17 +556,14 @@ export function PriceTable({
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onClick={() => discard(product.id)}
+                                onClick={() => discard([product.id])}
                               >
                                 Undo
                               </Button>
                               <Button
                                 size="sm"
                                 disabled={rowEdits.some((edit) => edit.error)}
-                                onClick={() => {
-                                  setNote("");
-                                  setConfirming(product);
-                                }}
+                                onClick={() => askToSave([product])}
                               >
                                 Save
                               </Button>
@@ -566,50 +609,90 @@ export function PriceTable({
         open={!!confirming}
         onOpenChange={(open) => !open && !saving && setConfirming(null)}
       >
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent
+          className={cn(
+            "max-h-[90vh] overflow-y-auto",
+            single ? "sm:max-w-2xl" : "sm:max-w-4xl",
+          )}
+        >
           <DialogHeader>
-            <DialogTitle>Change prices of {confirming?.name}?</DialogTitle>
+            <DialogTitle>
+              Change prices of{" "}
+              {single ? single.name : `${confirming?.length ?? 0} products`}?
+            </DialogTitle>
             <DialogDescription>
               Registers use the new prices after their next sync. The cost stays
               the same.
             </DialogDescription>
           </DialogHeader>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Format</TableHead>
-                <TableHead className="text-right">Current</TableHead>
-                <TableHead className="text-right">New</TableHead>
-                <TableHead className="text-right">Difference</TableHead>
-                <TableHead className="text-right">Markup</TableHead>
-                <TableHead>Margin</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {edits.map(({ pricing, newPrice, newMargin }) => (
-                <TableRow key={pricing.format} className="tabular-nums">
-                  <TableCell>{PRICE_FORMAT_LABELS[pricing.format]}</TableCell>
-                  <TableCell className="text-right">{peso(pricing.price)}</TableCell>
-                  <TableCell className="text-right font-semibold">
-                    {peso(newPrice)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {signedPeso(roundMoney(newPrice - pricing.price))}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {marginText(markupPercent(newPrice, pricing.cost))}
-                  </TableCell>
-                  <TableCell>
-                    <span className="flex items-center gap-1">
-                      <MarginBadge margin={pricing.margin} thresholds={thresholds} />
-                      <span aria-label="to">→</span>
-                      <MarginBadge margin={newMargin} thresholds={thresholds} />
-                    </span>
-                  </TableCell>
+          {!single && needFixing.length > 0 ? (
+            <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+              <p className="font-medium">
+                Not included, because the price has to be fixed first:
+              </p>
+              <ul className="max-h-24 overflow-y-auto">
+                {needFixing.map((product) => (
+                  <li key={product.id}>
+                    {product.name}:{" "}
+                    {editsOf(product)
+                      .flatMap((edit) =>
+                        edit.error
+                          ? `${PRICE_FORMAT_LABELS[edit.pricing.format]} — ${edit.error}`
+                          : [],
+                      )
+                      .join(", ")}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <TableArea className="max-h-[45dvh] [&_[data-slot=table-header]]:bg-background">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  {single ? null : <TableHead>Product</TableHead>}
+                  <TableHead>Format</TableHead>
+                  <TableHead className="text-right">Current</TableHead>
+                  <TableHead className="text-right">New</TableHead>
+                  <TableHead className="text-right">Difference</TableHead>
+                  <TableHead className="text-right">Markup</TableHead>
+                  <TableHead>Margin</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {edits.map(({ product, pricing, newPrice, newMargin }) => (
+                  <TableRow
+                    key={`${product.id} ${pricing.format}`}
+                    className="tabular-nums"
+                  >
+                    {single ? null : (
+                      <TableCell className="min-w-40 whitespace-normal font-medium">
+                        {product.name}
+                      </TableCell>
+                    )}
+                    <TableCell>{PRICE_FORMAT_LABELS[pricing.format]}</TableCell>
+                    <TableCell className="text-right">{peso(pricing.price)}</TableCell>
+                    <TableCell className="text-right font-semibold">
+                      {peso(newPrice)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {signedPeso(roundMoney(newPrice - pricing.price))}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {marginText(markupPercent(newPrice, pricing.cost))}
+                    </TableCell>
+                    <TableCell>
+                      <span className="flex items-center gap-1">
+                        <MarginBadge margin={pricing.margin} thresholds={thresholds} />
+                        <span aria-label="to">→</span>
+                        <MarginBadge margin={newMargin} thresholds={thresholds} />
+                      </span>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableArea>
           <div className="space-y-2">
             <Label htmlFor="price-note">Reason (optional)</Label>
             <Textarea
