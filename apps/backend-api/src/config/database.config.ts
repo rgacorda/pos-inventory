@@ -6,6 +6,7 @@ import { PriceChanges1797984000000 } from '../migrations/1797984000000-price-cha
 import { CountTime1797897800000 } from '../migrations/1797897800000-count-time';
 import { SaleTime1798156800000 } from '../migrations/1798156800000-sale-time';
 import { StockMoved1798243200000 } from '../migrations/1798243200000-stock-moved';
+import { ProductDuplicates1798588800000 } from '../migrations/1798588800000-product-duplicates';
 import { ClientRequestIds1797897700000 } from '../migrations/1797897700000-client-request-ids';
 
 export default registerAs(
@@ -23,6 +24,7 @@ export default registerAs(
       BulkPricing1798070400000,
       SaleTime1798156800000,
       StockMoved1798243200000,
+      ProductDuplicates1798588800000,
     ],
     migrationsRun: true,
     synchronize:

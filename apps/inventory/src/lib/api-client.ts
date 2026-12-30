@@ -93,6 +93,33 @@ export interface ProductPriceEdit {
   }>;
 }
 
+export type DuplicateReason = "BARCODE" | "NAME" | "SIMILAR";
+
+export interface DuplicateProduct {
+  id: string;
+  name: string;
+  sku: string;
+  barcode: string | null;
+  category: string | null;
+  status: string;
+  cost: string | null;
+  price: string;
+  stockQuantity: number;
+  infiniteStock: boolean;
+  supplier: { id: string; name: string } | null;
+  lastSoldAt: string | null;
+}
+
+export interface DuplicateProducts {
+  groups: Array<{ reasons: DuplicateReason[]; products: DuplicateProduct[] }>;
+  /** Pairs an admin said are not duplicates, newest first. */
+  different: Array<{
+    products: Array<{ id: string; name: string; sku: string }>;
+    markedByName: string;
+    markedAt: string;
+  }>;
+}
+
 export type PriceChangeMethod =
   | "MANUAL"
   | "PRODUCT_FORM"
@@ -511,6 +538,23 @@ class APIClient {
   }): Promise<Array<Partial<PricingProduct> & { id: string }>> {
     const response = await this.client.post("/pricing/prices", data);
     return response.data;
+  }
+
+  async getDuplicateProducts(): Promise<DuplicateProducts> {
+    const response = await this.client.get("/product-duplicates");
+    return response.data;
+  }
+
+  /** With `productId`, only that one is different from the others. */
+  async markProductsDifferent(productIds: string[], productId?: string) {
+    await this.client.post("/product-duplicates/different", {
+      productIds,
+      productId,
+    });
+  }
+
+  async compareProductsAgain(productIds: string[]) {
+    await this.client.post("/product-duplicates/compare-again", { productIds });
   }
 
   async setBulkPricingRule(productId: string, rule: BulkPricingRule) {

@@ -173,6 +173,7 @@ npm run dev:super-admin # Super Admin → http://localhost:3003
   - Financials: Profit & loss, expenses, purchases, and inventory value
   - Hours & staff: Busy hours, cashiers, terminals, and payment methods
 - **Price & Margin**: Prices, margins, and markups of every product. New prices can be saved one product at a time or all at once (all or none)
+- **Review → Duplicates** (ADMIN only): Products with the same barcode, the same name written another way, or almost the same name (typos, short forms, an extra or missing word, a missing size). Different sizes and swapped words, like another flavor, do not match by name. Pairs marked as not duplicates are not listed again
 - **Terminals Management**: Register/manage POS terminals, sync status, manual sync trigger
 - **Organization Settings**: View/edit organization details (ADMIN only)
 
