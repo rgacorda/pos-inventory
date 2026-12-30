@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import {
   apiClient,
@@ -19,6 +18,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { ProductFormDialog } from "@/components/product-form-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -38,6 +38,7 @@ import {
   usePagedRows,
 } from "@/components/table-area";
 import { peso } from "@/lib/pricing";
+import { productCategories } from "@/lib/product-form";
 import {
   ERROR_MESSAGES,
   showErrorFromException,
@@ -76,10 +77,16 @@ export function DuplicatesPanel({
   failed: boolean;
   onReload: () => Promise<void>;
 }) {
-  const router = useRouter();
   const [view, setView] = useState<View>("ALL");
   const [search, setSearch] = useState("");
   const [archiving, setArchiving] = useState<DuplicateProduct | null>(null);
+  const [editing, setEditing] = useState<{ id: string } | null>(null);
+  /** The product whose form is being loaded. */
+  const [opening, setOpening] = useState<string | null>(null);
+  const [categories, setCategories] = useState<string[]>([]);
+  const [suppliers, setSuppliers] = useState<
+    Array<{ id: string; name: string }>
+  >([]);
   const [busy, setBusy] = useState(false);
 
   /** A whole group stays when one of its products matches the search. */
@@ -120,6 +127,28 @@ export function DuplicatesPanel({
       showErrorFromException(error, ERROR_MESSAGES.UPDATE_FAILED("duplicates"));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function loadSuppliers() {
+    setSuppliers(await apiClient.getSuppliers());
+  }
+
+  /** The list only has a few fields, so the whole product is read first. */
+  async function openEdit(id: string) {
+    setOpening(id);
+    try {
+      const [product, products] = await Promise.all([
+        apiClient.getProduct(id),
+        apiClient.getProducts(),
+        loadSuppliers(),
+      ]);
+      setCategories(productCategories(products));
+      setEditing(product);
+    } catch (error) {
+      showErrorFromException(error, ERROR_MESSAGES.LOAD_FAILED("product"));
+    } finally {
+      setOpening(null);
     }
   }
 
@@ -356,11 +385,10 @@ export function DuplicatesPanel({
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  onClick={() =>
-                                    router.push(`/products?edit=${product.id}`)
-                                  }
+                                  disabled={busy || opening !== null}
+                                  onClick={() => openEdit(product.id)}
                                 >
-                                  Edit
+                                  {opening === product.id ? "Opening…" : "Edit"}
                                 </Button>
                                 <Button
                                   size="sm"
@@ -398,6 +426,17 @@ export function DuplicatesPanel({
           )}
         </CardContent>
       </Card>
+
+      {/* This tab is only for admins, who may change unlimited stock. */}
+      <ProductFormDialog
+        product={editing}
+        categories={categories}
+        suppliers={suppliers}
+        canEditStock
+        onClose={() => setEditing(null)}
+        onSaved={onReload}
+        onSuppliersChanged={loadSuppliers}
+      />
 
       <AlertDialog
         open={!!archiving}

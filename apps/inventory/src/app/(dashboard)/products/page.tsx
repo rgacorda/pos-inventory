@@ -1,7 +1,6 @@
 "use client";
 
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { format } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -54,7 +53,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { apiClient } from "@/lib/api-client";
-import { loadedPricing } from "@/lib/loaded-pricing";
+import {
+  EMPTY_PRODUCT_FORM,
+  productCategories,
+  productPayload,
+} from "@/lib/product-form";
 import { visibleEditHistory } from "@/lib/edit-history";
 import { Plus, Edit, Trash2, Search, Package, AlertTriangle, Check, ChevronsUpDown, ArrowUpDown, ArrowUp, ArrowDown, SlidersHorizontal } from "lucide-react";
 import {
@@ -79,12 +82,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { CreateSupplierDialog } from "@/components/create-supplier-dialog";
 import { TierMarkupSection } from "@/components/pricing/tier-markup-section";
+import { ProductFormDialog } from "@/components/product-form-dialog";
 import {
   belowCostPricingMessage,
   formatStockQuantity,
   isUnlimitedStock,
-  KEEP_SAVED_PRICES,
   PriceManual,
   TierPricingFields,
   TRACK_COST,
@@ -124,50 +128,17 @@ export default function ProductsPage() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [showAddDialog, setShowAddDialog] = useState(false);
-  const [showEditDialog, setShowEditDialog] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<any>(null);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isCreateSupplierDialogOpen, setIsCreateSupplierDialogOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<any>(null);
   const [openCategoryCombobox, setOpenCategoryCombobox] = useState(false);
-  const [openEditCategoryCombobox, setOpenEditCategoryCombobox] = useState(false);
   const [sortColumn, setSortColumn] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
   const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(
     new Set(DEFAULT_HIDDEN_PRODUCT_COLUMNS)
   );
-  const [formData, setFormData] = useState({
-    sku: "",
-    name: "",
-    description: "",
-    category: "",
-    supplierId: "",
-    price: "",
-    cost: "",
-    markupPercentage: "",
-    markupFixed: "",
-    packQuantity: "",
-    packMarkupPercentage: "",
-    packMarkupFixed: "",
-    packPrice: "",
-    halfPackQuantity: "",
-    halfPackMarkupPercentage: "",
-    halfPackMarkupFixed: "",
-    halfPackPrice: "",
-    addonPrice: "0",
-    convenienceMarkupPercentage: "",
-    convenienceMarkup: "0",
-    taxRate: "0.08",
-    stockQuantity: "",
-    infiniteStock: false,
-    lowStockThreshold: "10",
-    barcode: "",
-    status: "ACTIVE",
-  });
-  const [supplierFormData, setSupplierFormData] = useState({
-    name: "",
-    contactNumber: "",
-    email: "",
-  });
+  const [formData, setFormData] = useState(EMPTY_PRODUCT_FORM);
   const [priceManual, setPriceManual] = useState<PriceManual>(TRACK_COST);
   const [isSaving, setIsSaving] = useState(false);
   const [canEditStock, setCanEditStock] = useState(false);
@@ -243,28 +214,6 @@ export default function ProductsPage() {
     }
   };
 
-  const resetSupplierForm = () => {
-    setSupplierFormData({ name: "", contactNumber: "", email: "" });
-  };
-
-  const handleCreateSupplier = async () => {
-    if (!supplierFormData.name.trim()) {
-      showErrorFromException(new Error("Supplier name is required"), "Validation Error");
-      return;
-    }
-
-    try {
-      const savedSupplier = await apiClient.createSupplier(supplierFormData);
-      showSuccessToast(SUCCESS_MESSAGES.CREATED("Supplier"));
-      await loadSuppliers();
-      setFormData((prev) => ({ ...prev, supplierId: savedSupplier.id }));
-      setIsCreateSupplierDialogOpen(false);
-      resetSupplierForm();
-    } catch (error) {
-      showErrorFromException(error, ERROR_MESSAGES.CREATE_FAILED("supplier"));
-    }
-  };
-
   const openedEditFromQuery = useRef(false);
 
   const applyPricingChange = (
@@ -277,73 +226,12 @@ export default function ProductsPage() {
 
   const resetForm = () => {
     setPriceManual(TRACK_COST);
-    setFormData({
-      sku: "",
-      name: "",
-      description: "",
-      category: "",
-      supplierId: "",
-      price: "",
-      cost: "",
-      markupPercentage: "",
-      markupFixed: "",
-      packQuantity: "",
-      packMarkupPercentage: "",
-      packMarkupFixed: "",
-      packPrice: "",
-      halfPackQuantity: "",
-      halfPackMarkupPercentage: "",
-      halfPackMarkupFixed: "",
-      halfPackPrice: "",
-      addonPrice: "0",
-      convenienceMarkupPercentage: "",
-      convenienceMarkup: "0",
-      taxRate: "0",
-      stockQuantity: "",
-      infiniteStock: false,
-      lowStockThreshold: "10",
-      barcode: "",
-      status: "ACTIVE",
-    });
+    setFormData(EMPTY_PRODUCT_FORM);
   };
 
   const handleAddProduct = () => {
     resetForm();
     setShowAddDialog(true);
-  };
-
-  const handleEditProduct = (product: any) => {
-    setSelectedProduct(product);
-    setPriceManual(KEEP_SAVED_PRICES);
-    setFormData({
-      sku: product.sku || "",
-      name: product.name || "",
-      description: product.description || "",
-      category: product.category || "",
-      supplierId: product.supplierId || product.supplier?.id || "",
-      price: product.price?.toString() || "",
-      cost: product.cost?.toString() || "",
-      markupPercentage: product.markupPercentage?.toString() || "",
-      markupFixed: product.markupFixed?.toString() || "",
-      packQuantity: product.packQuantity?.toString() || "",
-      packMarkupPercentage: product.packMarkupPercentage?.toString() || "",
-      packMarkupFixed: product.packMarkupFixed?.toString() || "",
-      packPrice: product.packPrice?.toString() || "",
-      halfPackQuantity: product.halfPackQuantity?.toString() || "",
-      halfPackMarkupPercentage: product.halfPackMarkupPercentage?.toString() || "",
-      halfPackMarkupFixed: product.halfPackMarkupFixed?.toString() || "",
-      halfPackPrice: product.halfPackPrice?.toString() || "",
-      addonPrice: product.addonPrice?.toString() || "0",
-      convenienceMarkupPercentage: product.convenienceMarkupPercentage?.toString() || "",
-      convenienceMarkup: product.convenienceMarkup?.toString() || "0",
-      taxRate: product.taxRate?.toString() || "0",
-      stockQuantity: product.infiniteStock ? "" : product.stockQuantity?.toString() || "",
-      infiniteStock: Boolean(product.infiniteStock),
-      lowStockThreshold: product.lowStockThreshold?.toString() || "10",
-      barcode: product.barcode || "",
-      status: product.status || "ACTIVE",
-    });
-    setShowEditDialog(true);
   };
 
   useEffect(() => {
@@ -353,7 +241,7 @@ export default function ProductsPage() {
     const product = products.find((item) => item.id === editId);
     if (!product) return;
     openedEditFromQuery.current = true;
-    handleEditProduct(product);
+    setEditingProduct(product);
     window.history.replaceState(null, "", "/products");
   }, [products]);
 
@@ -361,52 +249,6 @@ export default function ProductsPage() {
     if (!canDeleteProduct) return;
     setSelectedProduct(product);
     setShowDeleteDialog(true);
-  };
-
-  const buildProductPayload = (editing = false) => {
-    const payload: Record<string, unknown> = {
-      sku: formData.sku,
-      name: formData.name,
-      description: formData.description.trim() || null,
-      category: formData.category.trim() || null,
-      supplierId: formData.supplierId || null,
-      barcode: formData.barcode.trim() || null,
-      status: formData.status,
-      price: parseFloat(formData.price),
-      cost: parseFloat(formData.cost),
-      markupPercentage: formData.markupPercentage ? parseFloat(formData.markupPercentage) : null,
-      markupFixed: formData.markupFixed ? parseFloat(formData.markupFixed) : null,
-      packQuantity: formData.packQuantity ? parseInt(formData.packQuantity, 10) : null,
-      packMarkupPercentage: formData.packMarkupPercentage ? parseFloat(formData.packMarkupPercentage) : null,
-      packMarkupFixed: formData.packMarkupFixed ? parseFloat(formData.packMarkupFixed) : null,
-      packPrice: formData.packPrice ? parseFloat(formData.packPrice) : null,
-      halfPackQuantity: formData.halfPackQuantity ? parseInt(formData.halfPackQuantity, 10) : null,
-      halfPackMarkupPercentage: formData.halfPackMarkupPercentage ? parseFloat(formData.halfPackMarkupPercentage) : null,
-      halfPackMarkupFixed: formData.halfPackMarkupFixed ? parseFloat(formData.halfPackMarkupFixed) : null,
-      halfPackPrice: formData.halfPackPrice ? parseFloat(formData.halfPackPrice) : null,
-      addonPrice: formData.addonPrice ? parseFloat(formData.addonPrice) : 0,
-      convenienceMarkupPercentage: formData.convenienceMarkupPercentage ? parseFloat(formData.convenienceMarkupPercentage) : null,
-      convenienceMarkup: formData.convenienceMarkup ? parseFloat(formData.convenienceMarkup) : 0,
-      taxRate: parseFloat(formData.taxRate),
-      lowStockThreshold: formData.lowStockThreshold === "" ? null : parseInt(formData.lowStockThreshold, 10),
-    };
-    if (canEditStock) {
-      payload.infiniteStock = formData.infiniteStock;
-      // Edits never send stock. The number on the form is the quantity from
-      // when the dialog opened, and writing it back would erase sales and
-      // deliveries since then. New products still send their starting quantity.
-      if (!editing && !formData.infiniteStock) {
-        const nextStock =
-          formData.stockQuantity === "" ? 0 : parseInt(formData.stockQuantity, 10);
-        if (Number.isFinite(nextStock)) {
-          payload.stockQuantity = nextStock;
-        }
-      }
-    } else if (!editing) {
-      payload.stockQuantity =
-        formData.stockQuantity === "" ? 0 : parseInt(formData.stockQuantity, 10);
-    }
-    return payload;
   };
 
   const pricingError = belowCostPricingMessage(formData);
@@ -421,39 +263,15 @@ export default function ProductsPage() {
     setIsSaving(true);
 
     try {
-      await apiClient.createProduct(buildProductPayload());
+      await apiClient.createProduct(
+        productPayload(formData, { editing: false, canEditStock }),
+      );
       showSuccessToast(SUCCESS_MESSAGES.CREATED("Product"));
       setShowAddDialog(false);
       resetForm();
       loadProducts();
     } catch (error: any) {
       showErrorFromException(error, ERROR_MESSAGES.CREATE_FAILED("product"));
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleSubmitEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const profitError = belowCostPricingMessage(formData);
-    if (profitError) {
-      showErrorFromException(new Error(profitError), "Pricing");
-      return;
-    }
-    setIsSaving(true);
-
-    try {
-      await apiClient.updateProduct(selectedProduct.id, {
-        ...buildProductPayload(true),
-        expected: loadedPricing(selectedProduct),
-      });
-      showSuccessToast(SUCCESS_MESSAGES.UPDATED("Product"));
-      setShowEditDialog(false);
-      setSelectedProduct(null);
-      resetForm();
-      loadProducts();
-    } catch (error: any) {
-      showErrorFromException(error, ERROR_MESSAGES.UPDATE_FAILED("product"));
     } finally {
       setIsSaving(false);
     }
@@ -584,10 +402,7 @@ export default function ProductsPage() {
   );
   const lowStockPages = usePagedRows(lowStockProducts, PRODUCTS_PER_PAGE);
 
-  // Get unique categories from products
-  const uniqueCategories = Array.from(
-    new Set(products.map((p) => p.category).filter((c) => c && c.trim() !== ""))
-  ).sort();
+  const uniqueCategories = productCategories(products);
 
   return (
     <div className="px-4 lg:px-6 space-y-6">
@@ -950,7 +765,7 @@ export default function ProductsPage() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => handleEditProduct(product)}
+                            onClick={() => setEditingProduct(product)}
                           >
                             <Edit className="h-4 w-4" />
                           </Button>
@@ -1035,7 +850,7 @@ export default function ProductsPage() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => handleEditProduct(product)}
+                          onClick={() => setEditingProduct(product)}
                           title="Update stock"
                         >
                           <Edit className="h-4 w-4" />
@@ -1414,427 +1229,15 @@ export default function ProductsPage() {
         )}
       </Dialog>
 
-      {/* Edit Product Dialog */}
-      <Dialog open={showEditDialog} onOpenChange={setShowEditDialog}>
-        {showEditDialog && (
-          <DialogContent className="!max-w-4xl max-h-[90vh] !overflow-hidden">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                Edit Product
-                {visibleEditHistory(
-                  selectedProduct?.editHistory,
-                  selectedProduct?.editHistoryDismissedAt,
-                ).length > 0 && <Badge variant="outline">Edited</Badge>}
-              </DialogTitle>
-              <DialogDescription>Update product information</DialogDescription>
-            </DialogHeader>
-            {visibleEditHistory(
-              selectedProduct?.editHistory,
-              selectedProduct?.editHistoryDismissedAt,
-            ).length > 0 && (
-              <div
-                className="shrink-0 space-y-2 overflow-y-auto rounded-md border bg-amber-50 p-3 text-sm leading-5"
-                style={{ flexShrink: 0, maxHeight: "50vh", minHeight: "12rem" }}
-              >
-                <p className="text-muted-foreground">
-                  {visibleEditHistory(
-                    selectedProduct.editHistory,
-                    selectedProduct.editHistoryDismissedAt,
-                  ).length}{" "}
-                  edit
-                  {visibleEditHistory(
-                    selectedProduct.editHistory,
-                    selectedProduct.editHistoryDismissedAt,
-                  ).length === 1
-                    ? ""
-                    : "s"}
-                </p>
-                {[...visibleEditHistory(
-                  selectedProduct.editHistory,
-                  selectedProduct.editHistoryDismissedAt,
-                )].reverse().map(
-                  (entry: {
-                    editedAt: string;
-                    editedByName?: string;
-                    changes?: Array<{ label: string; from: string; to: string }>;
-                  }, index: number) => (
-                    <div key={`${entry.editedAt}-${index}`}>
-                      <p className="font-medium">
-                        {entry.editedByName || "Unknown user"}
-                        {" · "}
-                        {format(new Date(entry.editedAt), "MMM d, yyyy h:mm a")}
-                      </p>
-                      {(entry.changes || []).map((change) => (
-                        <p key={`${entry.editedAt}-${change.label}`}>
-                          <span className="font-medium">{change.label}</span>
-                          {" "}
-                          {change.from}
-                          {" → "}
-                          {change.to}
-                        </p>
-                      ))}
-                    </div>
-                  ),
-                )}
-              </div>
-            )}
-            <form onSubmit={handleSubmitEdit} className="min-h-0 flex-1 overflow-y-auto">
-              <div className="grid gap-4 py-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="edit-sku">SKU *</Label>
-                    <Input
-                      id="edit-sku"
-                      value={formData.sku}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          sku: e.target.value,
-                        })
-                      }
-                      required
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="edit-barcode">Barcode</Label>
-                    <Input
-                      id="edit-barcode"
-                      value={formData.barcode}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          barcode: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="edit-name">Product Name *</Label>
-                  <Input
-                    id="edit-name"
-                    value={formData.name}
-                    onChange={(e) =>
-                      setFormData({
-                        ...formData,
-                        name: e.target.value,
-                      })
-                    }
-                    required
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="edit-description">Description</Label>
-                  <Input
-                    id="edit-description"
-                    value={formData.description}
-                    onChange={(e) =>
-                      setFormData({
-                        ...formData,
-                        description: e.target.value,
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <Label>Category</Label>
-                  <Popover open={openEditCategoryCombobox} onOpenChange={setOpenEditCategoryCombobox}>
-                    <PopoverTrigger asChild>
-                      <Button
-                        variant="outline"
-                        role="combobox"
-                        aria-expanded={openEditCategoryCombobox}
-                        className="w-full justify-between"
-                      >
-                        {formData.category || "Select or add category..."}
-                        <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="p-0" style={{ width: 'var(--radix-popover-trigger-width)' }}>
-                      <Command>
-                        <CommandInput 
-                          placeholder="Search or type new category..." 
-                          value={formData.category}
-                          onValueChange={(value) => setFormData({ ...formData, category: value })}
-                        />
-                        <CommandList>
-                          <CommandEmpty>
-                            <div className="p-2 text-sm">
-                              Press Enter to add &quot;{formData.category}&quot;
-                            </div>
-                          </CommandEmpty>
-                          <CommandGroup>
-                            {uniqueCategories.map((cat) => (
-                              <CommandItem
-                                key={cat}
-                                value={cat}
-                                onSelect={(currentValue) => {
-                                  setFormData({ ...formData, category: currentValue });
-                                  setOpenEditCategoryCombobox(false);
-                                }}
-                              >
-                                <Check
-                                  className={cn(
-                                    "mr-2 h-4 w-4",
-                                    formData.category === cat ? "opacity-100" : "opacity-0"
-                                  )}
-                                />
-                                {cat}
-                              </CommandItem>
-                            ))}
-                          </CommandGroup>
-                        </CommandList>
-                      </Command>
-                    </PopoverContent>
-                  </Popover>
-                  {uniqueCategories.length > 0 && (
-                    <p className="text-xs text-muted-foreground">
-                      Existing: {uniqueCategories.join(", ")}
-                    </p>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  <Label>Supplier</Label>
-                  <div className="flex gap-2">
-                    <Select
-                      value={formData.supplierId || "NONE"}
-                      onValueChange={(value) =>
-                        setFormData({
-                          ...formData,
-                          supplierId: value === "NONE" ? "" : value,
-                        })
-                      }
-                    >
-                      <SelectTrigger className="flex-1">
-                        <SelectValue placeholder="Select a supplier (optional)" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="NONE">No supplier</SelectItem>
-                        {suppliers.map((supplier) => (
-                          <SelectItem key={supplier.id} value={supplier.id}>
-                            {supplier.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
-                      onClick={() => setIsCreateSupplierDialogOpen(true)}
-                      title="Add new supplier"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-
-                <TierMarkupSection
-                  idPrefix="edit-product"
-                  fields={formData}
-                  manual={priceManual}
-                  showCostInput
-                  costRequired
-                  priceRequired
-                  onChange={applyPricingChange}
-                />
-
-                {/* Convenience Markup Section */}
-                <div className="border-t pt-4 mt-4">
-                  <h4 className="text-sm font-semibold mb-3 text-gray-700">Convenience Store Markup (Optional)</h4>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="edit-convenienceMarkupPercentage">Convenience Markup (%)</Label>
-                      <Input
-                        id="edit-convenienceMarkupPercentage"
-                        type="number"
-                        step="0.01"
-                        value={formData.convenienceMarkupPercentage}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            convenienceMarkupPercentage: e.target.value,
-                          })
-                        }
-                        placeholder="5"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="edit-convenienceMarkup">Fixed Convenience Markup (₱)</Label>
-                      <Input
-                        id="edit-convenienceMarkup"
-                        type="number"
-                        step="0.01"
-                        value={formData.convenienceMarkup}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            convenienceMarkup: e.target.value,
-                          })
-                        }
-                        placeholder="2.00"
-                      />
-                    </div>
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-2">
-                    Optional convenience store markup. Cashier can choose to add this when scanning the product.
-                  </p>
-                </div>
-
-                {/* Add-on Price Section */}
-                <div className="border-t pt-4 mt-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="edit-addonPrice">
-                      Add-on Price (Refrigeration Fee)
-                    </Label>
-                    <Input
-                      id="edit-addonPrice"
-                      type="number"
-                      step="0.01"
-                      value={formData.addonPrice}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          addonPrice: e.target.value,
-                        })
-                      }
-                      placeholder="5.00"
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Optional fee for refrigeration, cooling, etc. Cashier can choose to add this when scanning the product.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="edit-stockQuantity">
-                      Stock Quantity
-                    </Label>
-                    <Input
-                      id="edit-stockQuantity"
-                      type="number"
-                      value={formData.infiniteStock ? "" : formData.stockQuantity}
-                      placeholder={formData.infiniteStock ? "Unlimited" : undefined}
-                      disabled
-                      readOnly
-                    />
-                    {!formData.infiniteStock && (
-                      <p className="text-xs text-muted-foreground">
-                        Shown for reference. Saving this product does not change stock. Sales, deliveries, and variance counts update the quantity.
-                      </p>
-                    )}
-                    {!canEditStock && formData.infiniteStock && (
-                      <p className="text-xs text-muted-foreground">
-                        Unlimited stock. Only an admin can turn this off.
-                      </p>
-                    )}
-                    {canEditStock && !formData.infiniteStock && selectedProduct?.infiniteStock && (
-                      <p className="text-xs text-muted-foreground">
-                        Turning this off keeps the quantity already stored. Use variance to set what is on the shelf.
-                      </p>
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="edit-lowStockThreshold">
-                      Low Stock Alert
-                    </Label>
-                    <Input
-                      id="edit-lowStockThreshold"
-                      type="number"
-                      value={formData.lowStockThreshold}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          lowStockThreshold: e.target.value,
-                        })
-                      }
-                      disabled={formData.infiniteStock}
-                    />
-                  </div>
-                </div>
-                {canEditStock && (
-                  <div className="flex items-start gap-2">
-                    <Checkbox
-                      id="edit-infiniteStock"
-                      checked={formData.infiniteStock}
-                      onCheckedChange={(checked) =>
-                        setFormData({ ...formData, infiniteStock: checked === true })
-                      }
-                    />
-                    <div>
-                      <Label htmlFor="edit-infiniteStock">Unlimited stock</Label>
-                      <p className="text-xs text-muted-foreground">
-                        This product has no quantity. Sales, deliveries, returns, voids, and exchanges will not change its stock.
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="edit-taxRate">Tax Rate</Label>
-                    <Input
-                      id="edit-taxRate"
-                      type="number"
-                      step="0.01"
-                      value={formData.taxRate}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          taxRate: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="edit-status">Status</Label>
-                    <Select
-                      value={formData.status}
-                      onValueChange={(value) =>
-                        setFormData({
-                          ...formData,
-                          status: value,
-                        })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="ACTIVE">Active</SelectItem>
-                        <SelectItem value="INACTIVE">Inactive</SelectItem>
-                        <SelectItem value="OUT_OF_STOCK">
-                          Out of Stock
-                        </SelectItem>
-                        <SelectItem value="DISCONTINUED">
-                          Discontinued
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              </div>
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setShowEditDialog(false)}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={isSaving || !!pricingError}>
-                  {isSaving ? "Updating..." : "Update Product"}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        )}
-      </Dialog>
+      <ProductFormDialog
+        product={editingProduct}
+        categories={uniqueCategories}
+        suppliers={suppliers}
+        canEditStock={canEditStock}
+        onClose={() => setEditingProduct(null)}
+        onSaved={loadProducts}
+        onSuppliersChanged={loadSuppliers}
+      />
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
@@ -1855,66 +1258,14 @@ export default function ProductsPage() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Create New Supplier Dialog */}
-      <Dialog open={isCreateSupplierDialogOpen} onOpenChange={setIsCreateSupplierDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Add New Supplier</DialogTitle>
-            <DialogDescription>
-              Quickly add a supplier without leaving this page. You can fill in
-              more details later from the Suppliers page.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label>Supplier Name *</Label>
-              <Input
-                value={supplierFormData.name}
-                onChange={(e) =>
-                  setSupplierFormData({ ...supplierFormData, name: e.target.value })
-                }
-                placeholder="Enter supplier name"
-                autoFocus
-              />
-            </div>
-            <div className="space-y-2">
-              <Label>Contact Number</Label>
-              <Input
-                value={supplierFormData.contactNumber}
-                onChange={(e) =>
-                  setSupplierFormData({ ...supplierFormData, contactNumber: e.target.value })
-                }
-                placeholder="Optional"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label>Email</Label>
-              <Input
-                type="email"
-                value={supplierFormData.email}
-                onChange={(e) =>
-                  setSupplierFormData({ ...supplierFormData, email: e.target.value })
-                }
-                placeholder="Optional"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsCreateSupplierDialogOpen(false);
-                resetSupplierForm();
-              }}
-            >
-              Cancel
-            </Button>
-            <Button onClick={handleCreateSupplier}>Add Supplier</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <CreateSupplierDialog
+        open={isCreateSupplierDialogOpen}
+        onOpenChange={setIsCreateSupplierDialogOpen}
+        onCreated={async (supplierId) => {
+          await loadSuppliers();
+          setFormData((prev) => ({ ...prev, supplierId }));
+        }}
+      />
     </div>
   );
 }

@@ -84,7 +84,7 @@ Managers only see Shortages.
 | Same name | The same words and size, written another way | "Coke 1.5 Liter" and "Coke 1500ml" |
 | Similar name | A typo, a short form, a missing size, or an extra word | "DM Ketchup 320g" and "Del Monte Ketchup 320g" |
 
-Different sizes never match by name, and neither do names with one word swapped, such as another flavor. A pair marked as not duplicates is not listed again. Nothing is merged or deleted by itself. Short brand names such as DM are listed in `SHORT_BRANDS` in [product-duplicates.ts](../apps/backend-api/src/modules/products/product-duplicates.ts).
+Different sizes never match by name, and neither do names with one word swapped, such as another flavor. A pair marked as not duplicates is not listed again. Nothing is merged or deleted by itself. Edit and Archive open over the list, so you stay on this tab. Short brand names such as DM are listed in `SHORT_BRANDS` in [product-duplicates.ts](../apps/backend-api/src/modules/products/product-duplicates.ts).
 
 ### Administration
 
