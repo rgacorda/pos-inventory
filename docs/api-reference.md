@@ -76,6 +76,7 @@ Errors look like this. `message` is a list when several fields are wrong:
 | `DELETE /products/:id` | Archive | Admin |
 | `GET /product-duplicates` | Possible duplicates, and pairs marked as different | Admin |
 | `POST /product-duplicates/different` | Mark products as not duplicates | Admin |
+| `POST /product-duplicates/keep-together` | Keep products listed together after one was changed | Admin |
 | `POST /product-duplicates/compare-again` | Forget that they are different | Admin |
 
 ## Prices

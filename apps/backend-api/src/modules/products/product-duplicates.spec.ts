@@ -173,6 +173,32 @@ describe('possible duplicate products', () => {
     ).toEqual([]);
   });
 
+  it('keeps products together that no longer look alike', () => {
+    const products = [
+      product('1', 'Coke 1.5L'),
+      product('2', 'Milo 24g'),
+      product('3', 'Bear Brand'),
+      product('4', 'bearbrand'),
+    ];
+    const found = (kept: Array<[string, string]>, different: string[] = []) =>
+      findDuplicates(products, new Set(different), kept).map((group) => [
+        group.reasons,
+        group.products.map(({ id }) => id).sort(),
+      ]);
+    // Last, because nothing says they are the same. An archived one is absent.
+    expect(
+      found([
+        ['1', '2'],
+        ['1', 'archived'],
+      ]),
+    ).toEqual([
+      [['NAME'], ['3', '4']],
+      [[], ['1', '2']],
+    ]);
+    expect(found([['2', '3']])).toEqual([[['NAME'], ['2', '3', '4']]]);
+    expect(found([['3', 'archived']], [pairKey('3', '4')])).toEqual([]);
+  });
+
   it('knows the same word from another one', () => {
     for (const [a, b] of [
       ['orange', 'ornage'],

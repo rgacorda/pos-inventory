@@ -359,11 +359,13 @@ function findSimilarNames(
  * Products that may be the same one entered more than once: they share a
  * barcode, have the same name written another way, or have almost the same name.
  * Names in different sizes never match. `different` holds the pairs somebody
- * already said are not duplicates.
+ * already said are not duplicates, and `kept` the ones that stay together
+ * however they look. A group with nothing else in common has no reasons.
  */
 export function findDuplicates<T extends DuplicateCandidate>(
   products: T[],
   different: ReadonlySet<string> = new Set(),
+  kept: ReadonlyArray<readonly [id: string, otherId: string]> = [],
 ): Array<DuplicateGroup<T>> {
   const parent = products.map((_, index) => index);
   const root = (index: number): number => {
@@ -420,6 +422,13 @@ export function findDuplicates<T extends DuplicateCandidate>(
     }
   }
 
+  const indexOf = new Map(products.map(({ id }, index) => [id, index]));
+  for (const [id, otherId] of kept) {
+    const a = indexOf.get(id);
+    const b = indexOf.get(otherId);
+    if (a !== undefined && b !== undefined) parent[root(a)] = root(b);
+  }
+
   const groups = new Map<number, DuplicateGroup<T> & { alike: number }>();
   products.forEach((product, index) => {
     const key = root(index);
@@ -433,6 +442,9 @@ export function findDuplicates<T extends DuplicateCandidate>(
     if (!reasons.includes(reason)) reasons.push(reason);
   }
   const rank = (reason: DuplicateReason) => DUPLICATE_REASONS.indexOf(reason);
+  /** Groups that are only kept together come last. */
+  const surest = ([reason]: DuplicateReason[]) =>
+    reason ? rank(reason) : DUPLICATE_REASONS.length;
   return [...groups.values()]
     .filter((group) => group.products.length > 1)
     .map(({ reasons, products: found, alike }) => ({
@@ -442,7 +454,7 @@ export function findDuplicates<T extends DuplicateCandidate>(
     }))
     .sort(
       (a, b) =>
-        rank(a.reasons[0]) - rank(b.reasons[0]) ||
+        surest(a.reasons) - surest(b.reasons) ||
         b.alike - a.alike ||
         a.products[0].name.localeCompare(b.products[0].name),
     )

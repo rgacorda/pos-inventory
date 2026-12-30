@@ -34,7 +34,7 @@ export class ProductDuplicatesService {
    */
   async find(user: RequestUser) {
     const organizationId = requireOrganizationId(user);
-    const [products, dismissals] = await Promise.all([
+    const [products, pairs] = await Promise.all([
       this.products
         .createQueryBuilder('product')
         .leftJoin('product.supplier', 'supplier')
@@ -62,11 +62,14 @@ export class ProductDuplicatesService {
       }),
     ]);
 
+    const kept = pairs.filter((pair) => pair.keepTogether);
+    const dismissals = pairs.filter((pair) => !pair.keepTogether);
     const groups = findDuplicates(
       products,
       new Set(
         dismissals.map((pair) => pairKey(pair.productId, pair.otherProductId)),
       ),
+      kept.map((pair) => [pair.productId, pair.otherProductId]),
     );
     const ids = groups.flatMap((group) => group.products.map(({ id }) => id));
     const [lastSold, lastDelivery] = await Promise.all([
@@ -104,10 +107,27 @@ export class ProductDuplicatesService {
 
   /** Marks products as different from each other. Repeating it is harmless. */
   async markDifferent(dto: DuplicateProductsDto, user: RequestUser) {
+    await this.savePairs(dto, user, false);
+  }
+
+  /**
+   * Keeps a group listed while somebody works through it, although archiving
+   * or editing one of them may leave the others with nothing in common. Pairs
+   * already marked as different stay that way.
+   */
+  async keepTogether(dto: DuplicateProductsDto, user: RequestUser) {
+    await this.savePairs(dto, user, true);
+  }
+
+  private async savePairs(
+    dto: DuplicateProductsDto,
+    user: RequestUser,
+    keepTogether: boolean,
+  ) {
     await this.dismissals.query(
-      `INSERT INTO "product_duplicate_dismissals"
-         ("productId", "otherProductId", "organizationId", "dismissedByUserId", "dismissedByName")
-       SELECT a."id", b."id", $1, $4, $5
+      `INSERT INTO "product_duplicate_dismissals" AS pair
+         ("productId", "otherProductId", "organizationId", "dismissedByUserId", "dismissedByName", "keepTogether")
+       SELECT a."id", b."id", $1, $4, $5, $6::boolean
        FROM "products" a
        JOIN "products" b ON a."id" < b."id"
        WHERE a."organizationId" = $1
@@ -115,13 +135,19 @@ export class ProductDuplicatesService {
          AND a."id" = ANY($2::uuid[])
          AND b."id" = ANY($2::uuid[])
          AND ($3::uuid IS NULL OR $3::uuid IN (a."id", b."id"))
-       ON CONFLICT DO NOTHING`,
+       ON CONFLICT ("productId", "otherProductId") DO UPDATE
+         SET "keepTogether" = false,
+             "dismissedByUserId" = EXCLUDED."dismissedByUserId",
+             "dismissedByName" = EXCLUDED."dismissedByName",
+             "createdAt" = now()
+         WHERE pair."keepTogether" AND NOT EXCLUDED."keepTogether"`,
       [
         requireOrganizationId(user),
         dto.productIds,
         dto.productId ?? null,
         user.id || user.userId || null,
         user.name || user.email || 'Unknown user',
+        keepTogether,
       ],
     );
   }

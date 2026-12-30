@@ -117,6 +117,7 @@ export interface DuplicateProduct {
 }
 
 export interface DuplicateProducts {
+  /** Without reasons when they are only kept together after a change. */
   groups: Array<{ reasons: DuplicateReason[]; products: DuplicateProduct[] }>;
   /** Pairs an admin said are not duplicates, newest first. */
   different: Array<{
@@ -549,6 +550,11 @@ class APIClient {
   async getDuplicateProducts(): Promise<DuplicateProducts> {
     const response = await this.client.get("/product-duplicates");
     return response.data;
+  }
+
+  /** Lists them together even when they no longer look alike. */
+  async keepDuplicatesTogether(productIds: string[]) {
+    await this.client.post("/product-duplicates/keep-together", { productIds });
   }
 
   /** With `productId`, only that one is different from the others. */

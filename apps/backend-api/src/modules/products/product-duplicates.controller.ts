@@ -34,6 +34,12 @@ export class ProductDuplicatesController {
     return this.service.markDifferent(dto, user);
   }
 
+  @Post('keep-together')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  keepTogether(@Body() dto: DuplicateProductsDto, @CurrentUser() user: any) {
+    return this.service.keepTogether(dto, user);
+  }
+
   @Post('compare-again')
   @HttpCode(HttpStatus.NO_CONTENT)
   compareAgain(@Body() dto: DuplicateProductsDto, @CurrentUser() user: any) {

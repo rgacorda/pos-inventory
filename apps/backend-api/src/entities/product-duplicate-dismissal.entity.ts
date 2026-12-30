@@ -11,8 +11,9 @@ import {
 const PRIMARY_KEY = 'PK_product_duplicate_dismissals';
 
 /**
- * Two products an admin said are not duplicates, so they are not listed again.
- * The lower id is always `productId`. Goes away with either product.
+ * Two products an admin said are not duplicates, so they are not listed again,
+ * or the opposite with `keepTogether`. The lower id is always `productId`. Goes
+ * away with either product.
  */
 @Entity('product_duplicate_dismissals')
 @Index('IDX_product_duplicate_dismissals_org', ['organizationId'])
@@ -39,6 +40,13 @@ export class ProductDuplicateDismissal {
 
   @Column({ type: 'uuid' })
   organizationId: string;
+
+  /**
+   * They stay listed together even when they do not look alike, because
+   * somebody archived or edited one of their group and is not done with it.
+   */
+  @Column({ type: 'boolean', default: false })
+  keepTogether: boolean;
 
   @Column({ type: 'uuid', nullable: true })
   dismissedByUserId: string | null;

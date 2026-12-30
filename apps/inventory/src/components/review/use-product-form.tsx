@@ -11,7 +11,7 @@ import { ERROR_MESSAGES, showErrorFromException } from "@/lib/toast-utils";
  * list. The tabs that list products are only for admins, who may also change
  * unlimited stock.
  */
-export function useProductForm(onSaved: () => void) {
+export function useProductForm(onSaved: (productId: string) => void) {
   const [product, setProduct] = useState<{ id: string } | null>(null);
   /** The product whose form is being loaded. */
   const [opening, setOpening] = useState<string | null>(null);
@@ -53,7 +53,7 @@ export function useProductForm(onSaved: () => void) {
         suppliers={suppliers}
         canEditStock
         onClose={() => setProduct(null)}
-        onSaved={onSaved}
+        onSaved={() => product && onSaved(product.id)}
         onSuppliersChanged={loadSuppliers}
       />
     ),

@@ -118,7 +118,7 @@ export function DuplicatesPanel({
   const [search, setSearch] = useState("");
   const [archiving, setArchiving] = useState<DuplicateProduct | null>(null);
   const [busy, setBusy] = useState(false);
-  const { openProduct, opening, productForm } = useProductForm(onReload);
+  const { openProduct, opening, productForm } = useProductForm(afterEdit);
 
   /** A whole group stays when one of its products matches the search. */
   const matching = useMemo(
@@ -147,18 +147,49 @@ export function DuplicatesPanel({
   const groupPages = usePagedRows(groups, 10, `${view}|${search}`);
   const pairPages = usePagedRows(different, 20, search);
 
-  async function run(action: () => Promise<void>, done: string) {
+  async function run(action: () => Promise<void>, done?: string) {
     setBusy(true);
     try {
       await action();
-      showSuccessToast(done);
+      if (done) showSuccessToast(done);
       setArchiving(null);
-      await onReload();
     } catch (error) {
       showErrorFromException(error, ERROR_MESSAGES.UPDATE_FAILED("duplicates"));
-    } finally {
-      setBusy(false);
     }
+    await onReload();
+    setBusy(false);
+  }
+
+  /** The products listed together with this one, itself included. */
+  function groupOf(productId: string) {
+    const group = duplicates?.groups.find(({ products }) =>
+      products.some(({ id }) => id === productId),
+    );
+    return group?.products.map(({ id }) => id) ?? [];
+  }
+
+  /**
+   * One change settles a pair. Three or more stay listed until the rest is
+   * settled too, even when the change leaves them with nothing in common.
+   */
+  function afterEdit(productId: string) {
+    const ids = groupOf(productId);
+    if (ids.length === 2) {
+      run(
+        () => apiClient.markProductsDifferent(ids),
+        "Moved to Not duplicates",
+      );
+    } else {
+      run(async () => {
+        if (ids.length > 2) await apiClient.keepDuplicatesTogether(ids);
+      });
+    }
+  }
+
+  async function archive(productId: string) {
+    const ids = groupOf(productId);
+    if (ids.length > 2) await apiClient.keepDuplicatesTogether(ids);
+    await apiClient.deleteProduct(productId);
   }
 
   if (!duplicates) {
@@ -309,6 +340,11 @@ export function DuplicatesPanel({
                         <TableRow className="bg-muted/50 hover:bg-muted/50">
                           <TableCell colSpan={8}>
                             <div className="flex items-center gap-2">
+                              {group.reasons.length === 0 ? (
+                                <Badge variant="outline">
+                                  Kept after a change
+                                </Badge>
+                              ) : null}
                               {group.reasons.map((reason) => (
                                 <Badge key={reason} variant="secondary">
                                   {REASONS[reason]}
@@ -477,7 +513,7 @@ export function DuplicatesPanel({
                 event.preventDefault();
                 if (!archiving) return;
                 run(
-                  () => apiClient.deleteProduct(archiving.id),
+                  () => archive(archiving.id),
                   `${archiving.name} archived`,
                 );
               }}

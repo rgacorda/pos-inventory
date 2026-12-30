@@ -300,6 +300,41 @@ suite('possible duplicate products (e2e)', () => {
     expect((await found()).different).toEqual([]);
   });
 
+  it('keeps the rest of a group after one was archived or renamed', async () => {
+    // Only the first one matches both of the others.
+    const middle = await addProduct('Milo Powder', { barcode: '480001' });
+    const left = await addProduct('Milo Powder', { barcode: '480002' });
+    const right = await addProduct('Chocolate Drink', { barcode: '480001' });
+    const all = [middle, left, right];
+    const ids = async () =>
+      (await found()).groups.map((group: any) =>
+        group.products.map((product: any) => product.id).sort(),
+      );
+    expect(await ids()).toEqual([[...all].sort()]);
+
+    await post('keep-together', { productIds: all }).expect(204);
+    await db.query(`UPDATE products SET "deletedAt" = now() WHERE id = $1`, [
+      middle,
+    ]);
+    expect(await ids()).toEqual([[left, right].sort()]);
+    expect(await found()).toMatchObject({
+      groups: [{ reasons: [] }],
+      different: [],
+    });
+
+    // Saying they are different wins, also when it is kept again later.
+    await post('different', { productIds: [left, right] }).expect(204);
+    await post('keep-together', { productIds: all }).expect(204);
+    expect(await ids()).toEqual([]);
+    expect((await found()).different).toHaveLength(1);
+
+    // Restored, it still matches each of them.
+    await db.query(`UPDATE products SET "deletedAt" = NULL`);
+    expect(await ids()).toEqual([[...all].sort()]);
+    await post('compare-again', { productIds: [left, right] }).expect(204);
+    expect((await found()).different).toEqual([]);
+  });
+
   it('is for admins, and only for their own products', async () => {
     const a = await addProduct('Bear Brand');
     const b = await addProduct('Bearbrand');
@@ -307,6 +342,7 @@ suite('possible duplicate products (e2e)', () => {
     for (const role of ['MANAGER', 'CASHIER']) {
       await get(role).expect(403);
       await post('different', body, role).expect(403);
+      await post('keep-together', body, role).expect(403);
       await post('compare-again', body, role).expect(403);
     }
     await post('different', body, 'other').expect(204);
