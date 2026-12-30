@@ -41,6 +41,12 @@ describe('possible duplicate products', () => {
     ['Joy Lemon 250ml', 'Joy Dishwashing Lemon 250ml'],
     ['Bearbrand Milk 33g', 'Bear Brand 33g'],
     ['Safeguard White 60g', 'Safegard White Soap 60 g'],
+    // A brand written in short.
+    ['DM', 'DEL MONTE'],
+    ['DM Pineapple Juice 240ml', 'Del Monte Pineapple Juice 240 ml'],
+    ['DM Tomato Sauce 1kg', 'DELMONTE Tomato Sauce 1000g'],
+    ['Ketchup DM 320g', 'Del Monte Ketchup 320g'],
+    ['DM Spaghetti 900g', 'Del Monte Spagheti Pasta 900g'],
     // The size or its unit left out.
     ['Skyflakes 25g', 'Skyflakes'],
     ['Mountain Dew 1.5L', 'Mountan Dew 1.5'],
@@ -63,6 +69,10 @@ describe('possible duplicate products', () => {
     ['Argentina Meat Loaf 150g', 'CDO Meat Loaf 150g'],
     ['Halls Mint', 'Halls Mini'],
     ['Red Marker', 'Rad Marker'],
+    ['DM Pineapple Juice 240ml', 'Del Monte Orange Juice 240ml'],
+    ['DM Ketchup 320g', 'UFC Ketchup 320g'],
+    // The same brand in short, in another size.
+    ['DM Ketchup 320g', 'Del Monte Ketchup 1kg'],
     // Too much more to be the same.
     ['Coke', 'Coke Zero'],
     ['Lucky Me', 'Lucky Me Beef Noodles'],
@@ -81,6 +91,18 @@ describe('possible duplicate products', () => {
     );
     // Otherwise it would put every size in one group.
     expect(groups('Coke', 'Coke 1L', 'Coke 500ml')).toEqual([]);
+  });
+
+  it('puts every way to write a brand in one group', () => {
+    const groups = findDuplicates([
+      product('1', 'DM Ketchup 320g'),
+      product('2', 'Del Monte Ketchup 320g'),
+      product('3', 'Delmonte Ketchup 320g'),
+      product('4', 'DM Ketchup 1kg'),
+    ]);
+    expect(groups.map(({ products }) => products.map(({ id }) => id))).toEqual([
+      ['2', '3', '1'],
+    ]);
   });
 
   it('lists the closest names first', () => {

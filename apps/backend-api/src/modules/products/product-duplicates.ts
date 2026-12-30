@@ -175,6 +175,9 @@ export function pairKey(a: string, b: string): string {
   return a < b ? `${a} ${b}` : `${b} ${a}`;
 }
 
+/** Brands also written in short, which their spelling alone would not show. */
+const SHORT_BRANDS = new Map([['dm', ['del', 'monte']]]);
+
 /** How alike two names have to be, from 0 to 1. */
 const ALIKE = 0.7;
 /** The same size on both makes it likelier that an extra word means nothing. */
@@ -199,9 +202,12 @@ interface SimilarPair {
 function findSimilarNames(
   names: Array<Pick<ReturnType<typeof readName>, 'words' | 'sizes'>>,
 ): SimilarPair[] {
+  const written = names.map(({ words }) =>
+    words.flatMap((word) => SHORT_BRANDS.get(word) ?? [word]),
+  );
   // "Bear Brand" reads as "Bearbrand" when some other name writes it that way.
-  const known = new Set(names.flatMap((name) => name.words));
-  const wordsOf = names.map(({ words }) => {
+  const known = new Set(written.flat());
+  const wordsOf = written.map((words) => {
     const result: string[] = [];
     for (let index = 0; index < words.length; index += 1) {
       const joined = words[index] + (words[index + 1] ?? '');
