@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import { apiClient } from "@/lib/api-client";
 import { visibleEditHistory } from "@/lib/edit-history";
+import { useProductForm } from "@/components/review/use-product-form";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -86,6 +87,7 @@ export function EditsPanel() {
   const [products, setProducts] = useState<EditedProduct[]>([]);
   const [deliveries, setDeliveries] = useState<EditedDelivery[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const { openProduct, opening, productForm } = useProductForm(loadEdits);
 
   useEffect(() => {
     loadEdits();
@@ -93,7 +95,6 @@ export function EditsPanel() {
 
   async function loadEdits() {
     try {
-      setLoading(true);
       const [productRows, deliveryRows] = await Promise.all([
         apiClient.getProducts(),
         apiClient.getInventoryDeliveries(),
@@ -209,6 +210,7 @@ export function EditsPanel() {
               </div>
               <EditTable
                 empty="No products are marked Edited"
+                busy={opening !== null}
                 rows={products.map((product) => {
                   const edits = visibleEditHistory(
                     product.editHistory,
@@ -224,7 +226,7 @@ export function EditsPanel() {
                       : "—",
                     summary: entry ? productSummary(entry) : "—",
                     count: edits.length,
-                    onOpen: () => router.push(`/products?edit=${product.id}`),
+                    onOpen: () => openProduct(product.id),
                     onDismiss: () => dismissProduct(product.id),
                   };
                 })}
@@ -275,6 +277,7 @@ export function EditsPanel() {
           </Tabs>
         </CardContent>
       </Card>
+      {productForm}
     </div>
   );
 }
@@ -283,8 +286,11 @@ function EditTable({
   rows,
   empty,
   busyId,
+  busy = false,
 }: {
   empty: string;
+  /** A record is being opened. */
+  busy?: boolean;
   busyId: string | null;
   rows: Array<{
     id: string;
@@ -298,7 +304,7 @@ function EditTable({
   }>;
 }) {
   return (
-    <TableArea className="rounded-md border">
+    <TableArea busy={busy} className="rounded-md border">
       <Table>
         <TableHeader>
           <TableRow>

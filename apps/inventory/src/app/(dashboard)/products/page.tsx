@@ -1,6 +1,6 @@
 "use client";
 
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -214,8 +214,6 @@ export default function ProductsPage() {
     }
   };
 
-  const openedEditFromQuery = useRef(false);
-
   const applyPricingChange = (
     fields: TierPricingFields,
     manual: PriceManual,
@@ -233,17 +231,6 @@ export default function ProductsPage() {
     resetForm();
     setShowAddDialog(true);
   };
-
-  useEffect(() => {
-    if (openedEditFromQuery.current || products.length === 0) return;
-    const editId = new URLSearchParams(window.location.search).get("edit");
-    if (!editId) return;
-    const product = products.find((item) => item.id === editId);
-    if (!product) return;
-    openedEditFromQuery.current = true;
-    setEditingProduct(product);
-    window.history.replaceState(null, "", "/products");
-  }, [products]);
 
   const handleDeleteProduct = (product: any) => {
     if (!canDeleteProduct) return;

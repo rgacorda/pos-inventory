@@ -69,7 +69,7 @@ The four-digit PIN is asked before removing an item, clearing the order, adding 
 | Shortages | Sales that took more than the recorded stock |
 | Problems | Products priced below cost, products sold without any markup, and sales that brought in less than their cost |
 | Duplicates | Products that may have been entered twice |
-| Edited | Products and deliveries that somebody changed |
+| Edited | Products and deliveries that somebody changed. A product opens over the list, a delivery on its own page |
 | Archive | Archived products, deliveries, and returns, to restore or delete |
 
 Managers only see Shortages.
