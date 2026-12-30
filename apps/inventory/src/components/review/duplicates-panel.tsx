@@ -57,6 +57,44 @@ function day(value: string) {
   return format(new Date(value), "MMM d, yyyy");
 }
 
+/** The one product of a group that was delivered last, if there is one. */
+function latestDelivered(products: DuplicateProduct[]) {
+  const [first, second] = products
+    .flatMap(({ id, lastDelivery }) =>
+      lastDelivery && !lastDelivery.isFree
+        ? [{ id, at: new Date(lastDelivery.at).getTime() }]
+        : [],
+    )
+    .sort((a, b) => b.at - a.at);
+  return first && first.at !== second?.at ? first.id : null;
+}
+
+function LastDelivery({
+  delivery,
+  latest,
+}: {
+  delivery: DuplicateProduct["lastDelivery"];
+  /** Delivered after the others in its group. */
+  latest: boolean;
+}) {
+  if (!delivery) return "None";
+  return (
+    <>
+      <div className="flex items-center gap-2">
+        {day(delivery.at)}
+        {latest ? <Badge>Latest</Badge> : null}
+      </div>
+      {delivery.isFree || delivery.unitCost != null ? (
+        <div className="text-xs text-muted-foreground">
+          {delivery.isFree
+            ? "Free"
+            : `Cost ${peso(Number(delivery.unitCost))}`}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 /** Whether every typed word is in one of the texts. */
 function matches(search: string, texts: Array<string | null>) {
   const text = texts.join(" ").toLowerCase();
@@ -152,7 +190,8 @@ export function DuplicatesPanel({
     <div className="space-y-4" aria-busy={busy}>
       <p className="text-muted-foreground">
         Products that may have been added more than once. Keep one and archive
-        the others, or mark them as not duplicates.
+        the others, or mark them as not duplicates. Latest marks the one that
+        was delivered last, with the cost paid then.
       </p>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
@@ -257,16 +296,18 @@ export function DuplicatesPanel({
                       <TableHead className="text-right">Cost</TableHead>
                       <TableHead className="text-right">Price</TableHead>
                       <TableHead className="text-right">Stock</TableHead>
+                      <TableHead>Last delivery</TableHead>
                       <TableHead>Last sold</TableHead>
                       <TableHead />
                     </TableRow>
                   </TableHeader>
                   {groupPages.pageRows.map((group) => {
                     const ids = group.products.map(({ id }) => id);
+                    const latest = latestDelivered(group.products);
                     return (
                       <TableBody key={ids.join(" ")}>
                         <TableRow className="bg-muted/50 hover:bg-muted/50">
-                          <TableCell colSpan={7}>
+                          <TableCell colSpan={8}>
                             <div className="flex items-center gap-2">
                               {group.reasons.map((reason) => (
                                 <Badge key={reason} variant="secondary">
@@ -328,6 +369,12 @@ export function DuplicatesPanel({
                                 : product.stockQuantity}
                             </TableCell>
                             <TableCell>
+                              <LastDelivery
+                                delivery={product.lastDelivery}
+                                latest={product.id === latest}
+                              />
+                            </TableCell>
+                            <TableCell>
                               {product.lastSoldAt
                                 ? day(product.lastSoldAt)
                                 : "Never"}
@@ -380,7 +427,7 @@ export function DuplicatesPanel({
                     <TableBody>
                       <TableRow>
                         <TableCell
-                          colSpan={7}
+                          colSpan={8}
                           className="py-8 text-center text-muted-foreground"
                         >
                           {duplicates.groups.length > 0

@@ -182,6 +182,87 @@ suite('possible duplicate products (e2e)', () => {
     expect((await found('other')).groups).toEqual([]);
   });
 
+  it('shows the last delivery of each, and what it cost then', async () => {
+    const newer = await addProduct('Bear Brand', { cost: 9 });
+    const older = await addProduct('Bearbrand', { cost: 12 });
+    const free = await addProduct('bear  brand');
+    await addProduct('BEAR BRAND');
+    const [{ id: otherOrg }] = await db.query(
+      `SELECT id FROM organizations WHERE slug = 'other'`,
+    );
+    const deliver = (
+      day: string,
+      items: Array<[id: string, unitCost: number, isFree?: boolean]>,
+      {
+        status = 'RECEIVED',
+        deletedAt = null as Date | null,
+        org = orgId,
+      } = {},
+    ) =>
+      db.query(
+        `INSERT INTO inventory_deliveries ("organizationId", supplier, "deliveryDate", "totalCost", items, status, "deletedAt")
+         VALUES ($1, 'S', $2, 0, $3, $4, $5)`,
+        [
+          org,
+          `${day} 04:00`,
+          JSON.stringify(
+            items.map(([productId, unitCost, isFree]) => ({
+              productId,
+              quantity: 1,
+              unitCost,
+              ...(isFree ? { isFree } : {}),
+            })),
+          ),
+          status,
+          deletedAt,
+        ],
+      );
+    await deliver('2026-12-10', [
+      [newer, 10],
+      [newer, 10.5],
+      [newer, 0, true],
+    ]);
+    await deliver('2026-12-01', [
+      [newer, 8],
+      [older, 12],
+    ]);
+    // None of these is a delivery that was paid for and received.
+    await deliver('2026-12-15', [
+      [newer, 0, true],
+      [free, 0, true],
+    ]);
+    await deliver('2026-12-16', [[older, 20]], { status: 'PENDING' });
+    await deliver('2026-12-17', [[older, 21]], { status: 'CANCELLED' });
+    await deliver('2026-12-18', [[older, 22]], { deletedAt: new Date() });
+    await deliver('2026-12-19', [[older, 23]], { org: otherOrg });
+
+    const { groups } = await found();
+    expect(groups).toHaveLength(1);
+    const last = new Map(
+      groups[0].products.map((row: any) => [row.id, row.lastDelivery]),
+    );
+    const at = (day: string) => new Date(`${day}T04:00:00`).toISOString();
+    expect(last.size).toBe(4);
+    expect(last.get(newer)).toEqual({
+      at: at('2026-12-10'),
+      isFree: false,
+      unitCost: 10.5,
+    });
+    expect(last.get(older)).toEqual({
+      at: at('2026-12-01'),
+      isFree: false,
+      unitCost: 12,
+    });
+    expect(last.get(free)).toEqual({
+      at: at('2026-12-15'),
+      isFree: true,
+      unitCost: null,
+    });
+    expect([...last.values()].filter((value) => value === null)).toHaveLength(
+      1,
+    );
+  });
+
   it('remembers what is not a duplicate, and can compare it again', async () => {
     const a = await addProduct('Bear Brand');
     const b = await addProduct('Bearbrand');

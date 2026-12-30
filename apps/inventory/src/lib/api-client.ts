@@ -108,6 +108,12 @@ export interface DuplicateProduct {
   infiniteStock: boolean;
   supplier: { id: string; name: string } | null;
   lastSoldAt: string | null;
+  /** Without a cost for free goods. Missing on older servers. */
+  lastDelivery?: {
+    at: string;
+    isFree: boolean;
+    unitCost: number | null;
+  } | null;
 }
 
 export interface DuplicateProducts {

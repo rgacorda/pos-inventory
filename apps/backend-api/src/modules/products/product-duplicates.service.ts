@@ -9,6 +9,13 @@ import { ProductEntity } from '../../entities/product.entity';
 import { DuplicateProductsDto } from './dto/product-duplicates.dto';
 import { findDuplicates, pairKey } from './product-duplicates';
 
+export interface LastDelivery {
+  at: Date;
+  isFree: boolean;
+  /** Null for free goods, and when no cost was saved. */
+  unitCost: number | null;
+}
+
 type RequestUser = StockActor & { organizationId?: string | null };
 
 @Injectable()
@@ -61,10 +68,11 @@ export class ProductDuplicatesService {
         dismissals.map((pair) => pairKey(pair.productId, pair.otherProductId)),
       ),
     );
-    const lastSold = await this.lastSold(
-      organizationId,
-      groups.flatMap((group) => group.products.map(({ id }) => id)),
-    );
+    const ids = groups.flatMap((group) => group.products.map(({ id }) => id));
+    const [lastSold, lastDelivery] = await Promise.all([
+      this.lastSold(organizationId, ids),
+      this.lastDelivery(organizationId, ids),
+    ]);
     const byId = new Map(products.map((product) => [product.id, product]));
     return {
       groups: groups.map((group) => ({
@@ -72,6 +80,7 @@ export class ProductDuplicatesService {
         products: group.products.map((product) => ({
           ...product,
           lastSoldAt: lastSold.get(product.id) ?? null,
+          lastDelivery: lastDelivery.get(product.id) ?? null,
         })),
       })),
       // Pairs with an archived product come back when it is restored.
@@ -143,5 +152,46 @@ export class ProductDuplicatesService {
       [organizationId, productIds],
     );
     return new Map(rows.map((row) => [row.id, row.at]));
+  }
+
+  /**
+   * The last time each product was received, and what one piece cost then. Free
+   * goods say nothing about the cost, so they only count when the product was
+   * never paid for. With two lines in one delivery the last one sets the cost.
+   */
+  private async lastDelivery(organizationId: string, productIds: string[]) {
+    if (productIds.length === 0) return new Map<string, LastDelivery>();
+    const rows: Array<{
+      id: string;
+      at: Date;
+      isFree: boolean;
+      unitCost: string | null;
+    }> = await this.products.query(
+      `SELECT DISTINCT ON (line->>'productId')
+              line->>'productId' AS id,
+              d."deliveryDate" AS at,
+              COALESCE(line->>'isFree', 'false') = 'true' AS "isFree",
+              CASE WHEN jsonb_typeof(line->'unitCost') = 'number'
+                   THEN line->>'unitCost' END AS "unitCost"
+       FROM "inventory_deliveries" d
+       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(d."items", '[]'::jsonb))
+         WITH ORDINALITY AS entry(line, place)
+       WHERE d."organizationId" = $1
+         AND d."status" = 'RECEIVED'
+         AND d."deletedAt" IS NULL
+         AND line->>'productId' = ANY($2::text[])
+       ORDER BY 1, 3, d."deliveryDate" DESC, d."createdAt" DESC, place DESC`,
+      [organizationId, productIds],
+    );
+    return new Map(
+      rows.map(({ id, at, isFree, unitCost }): [string, LastDelivery] => [
+        id,
+        {
+          at,
+          isFree,
+          unitCost: isFree || unitCost == null ? null : Number(unitCost),
+        },
+      ]),
+    );
   }
 }
