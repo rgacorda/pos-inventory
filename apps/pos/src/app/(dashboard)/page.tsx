@@ -46,8 +46,10 @@ import { OrderStatus, PaymentMethod, PaymentStatus, ProductStatus, type Exchange
 import { settleAmountDue, calculateEffectivePrice, calculatePriceBreakdown, calculateTotalSoldItemCount, formatPriceBreakdownLabel, formatStockQuantity, hasAvailableStock, pieceSurcharge, stockSortValue, withPieceSurcharge } from "@pos/shared-utils";
 import { Receipt } from "@/components/receipt";
 import { ProductSearchDialog } from "@/components/product-search-dialog";
+import { useArrowSelection } from "@/hooks/use-arrow-selection";
 import { SaleQuantityPicker, saleQuantityStep } from "@/components/sale-quantity";
 import {
+  bestMatchIndex,
   buildSearchIndex,
   searchIndexedProducts,
 } from "@/lib/product-search";
@@ -395,6 +397,8 @@ export default function Page() {
       }
       if (e.key === "Enter") {
         e.preventDefault();
+        // Still held down from choosing the product in the search.
+        if (e.repeat) return;
         confirmAddToOrder();
         return;
       }
@@ -628,18 +632,32 @@ export default function Page() {
       5,
     ).results;
   }, [debouncedManualSearch, searchIndex]);
+  const manualSelection = useArrowSelection(
+    manualItemSearchResults,
+    bestMatchIndex(manualItemSearchResults, debouncedManualSearch),
+  );
+  /** A long number is taken as a scan, unless a row was chosen from the list. */
+  const manualSearchIsCode = /^\d{4,}$/.test(manualItemSearch.trim());
+  const manualHighlight =
+    manualSelection.moved || !manualSearchIsCode
+      ? manualSelection.active
+      : undefined;
 
   const submitManualLookup = () => {
     const trimmed = manualItemSearch.trim();
     if (!trimmed) return;
-    const matched = productsByBarcode.get(trimmed);
-    if ((matched && matched.length > 0) || /^\d{4,}$/.test(trimmed)) {
-      void handleManualItemBarcodeScan(trimmed);
-      return;
+    let product = manualSelection.moved ? manualSelection.active : undefined;
+    if (!product) {
+      const matched = productsByBarcode.get(trimmed);
+      if ((matched && matched.length > 0) || manualSearchIsCode) {
+        void handleManualItemBarcodeScan(trimmed);
+        return;
+      }
+      // Enter can come before the list has caught up with the text.
+      const live = searchIndexedProducts(searchIndex, trimmed, "All", 5).results;
+      product = live[bestMatchIndex(live, trimmed)];
     }
-    if (manualItemSearchResults.length === 1) {
-      useProductReference(manualItemSearchResults[0]);
-    }
+    if (product) useProductReference(product);
   };
 
   // Handle barcode scan
@@ -1663,6 +1681,7 @@ export default function Page() {
         onOpenChange={setShowProductSearch}
         searchIndex={searchIndex}
         loading={!products}
+        paused={showQuantityDialog}
         onSelectProduct={addToOrder}
       />
 
@@ -2286,13 +2305,32 @@ export default function Page() {
                   onChange={(e) => {
                     setManualItemSearch(e.target.value);
                     setManualItemBarcodeError("");
+                    manualSelection.reset();
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      submitManualLookup();
+                      if (!e.repeat) submitManualLookup();
+                    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      if (manualItemSearch !== debouncedManualSearch) {
+                        setDebouncedManualSearch(manualItemSearch);
+                      } else if (e.key === "ArrowDown" && !manualHighlight) {
+                        const [first] = manualItemSearchResults;
+                        if (first) manualSelection.choose(first);
+                      } else {
+                        manualSelection.move(e.key === "ArrowDown" ? 1 : -1);
+                      }
                     }
                   }}
+                  role="combobox"
+                  aria-label="Scan barcode or search name"
+                  aria-expanded={manualItemSearchResults.length > 0}
+                  aria-controls={manualSelection.listId}
+                  aria-activedescendant={
+                    manualHighlight && manualSelection.rowId(manualHighlight)
+                  }
+                  autoComplete="off"
                   placeholder="Scan barcode or search name"
                   className={`h-11 pl-9 ${manualItemBarcodeError ? "border-red-400 bg-red-50 focus-visible:ring-red-400" : ""}`}
                 />
@@ -2323,13 +2361,30 @@ export default function Page() {
                 </div>
               )}
               {manualItemSearchResults.length > 0 && (
-                <div className="max-h-40 overflow-y-auto rounded-lg border divide-y">
+                <div
+                  id={manualSelection.listId}
+                  role="listbox"
+                  aria-label="Matching products"
+                  className="max-h-40 overflow-y-auto rounded-lg border divide-y"
+                >
                   {manualItemSearchResults.map((product) => (
                     <button
                       key={product.id}
+                      id={manualSelection.rowId(product)}
                       type="button"
+                      role="option"
+                      aria-selected={product === manualHighlight}
                       onClick={() => useProductReference(product)}
-                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-gray-50"
+                      onMouseMove={() => {
+                        if (product !== manualHighlight) {
+                          manualSelection.choose(product);
+                        }
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left ${
+                        product === manualHighlight
+                          ? "bg-blue-100"
+                          : "hover:bg-gray-50"
+                      }`}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium">{product.name}</div>

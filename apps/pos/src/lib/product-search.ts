@@ -69,6 +69,20 @@ export function searchIndexedProducts(
   return { results, hasMore: false };
 }
 
+/**
+ * The result Enter picks when none was chosen: the product whose code or name
+ * is exactly what was typed or scanned, before those that only contain it.
+ */
+export function bestMatchIndex(products: LocalProduct[], query: string): number {
+  const text = query.trim().toLowerCase();
+  const index = products.findIndex((product) =>
+    [product.barcode, product.sku, product.name].some(
+      (value) => value?.toLowerCase() === text,
+    ),
+  );
+  return Math.max(0, index);
+}
+
 export function uniqueCategories(index: SearchableProduct[]): string[] {
   const seen = new Set<string>();
   for (let i = 0; i < index.length; i++) {
