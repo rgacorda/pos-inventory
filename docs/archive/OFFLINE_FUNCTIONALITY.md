@@ -6,7 +6,7 @@ The POS system has been enhanced with robust offline support, allowing it to wor
 
 ## Key Changes Made
 
-### 1. **PWA Configuration Enhanced** ([next.config.ts](../apps/pos/next.config.ts))
+### 1. **PWA Configuration Enhanced** ([next.config.ts](../../apps/pos/next.config.ts))
    - **Enabled PWA in all environments** (previously disabled in development)
    - **Changed caching strategies** from `NetworkFirst`/`StaleWhileRevalidate` to `CacheFirst` for static assets (JS, CSS, images, fonts)
    - **Reduced API timeout** from 10s to 3s for faster offline detection
@@ -14,29 +14,29 @@ The POS system has been enhanced with robust offline support, allowing it to wor
    - **Added offline fallback page** configuration
 
 ### 2. **Offline Detection** 
-   - Created `useOnlineStatus` hook ([use-online-status.ts](../apps/pos/src/hooks/use-online-status.ts))
-   - Created `OfflineIndicator` component ([offline-indicator.tsx](../apps/pos/src/components/offline-indicator.tsx))
+   - Created `useOnlineStatus` hook ([use-online-status.ts](../../apps/pos/src/hooks/use-online-status.ts))
+   - Created `OfflineIndicator` component ([offline-indicator.tsx](../../apps/pos/src/components/offline-indicator.tsx))
    - Shows amber banner at the top when offline
    - Automatically listens to browser online/offline events
 
-### 3. **Smart Sync Management** ([providers.tsx](../apps/pos/src/components/providers.tsx))
+### 3. **Smart Sync Management** ([providers.tsx](../../apps/pos/src/components/providers.tsx))
    - **Auto-starts sync only when online** and authenticated
    - **Stops sync when offline** to prevent connection errors
    - **Auto-resumes sync** when connection is restored
    - **Improved React Query retry logic** - doesn't retry when offline
 
-### 4. **Middleware Cache Headers** ([middleware.ts](../apps/pos/src/middleware.ts))
+### 4. **Middleware Cache Headers** ([middleware.ts](../../apps/pos/src/middleware.ts))
    - **Removed strict no-cache headers** that prevented service worker caching
    - **Allows proper PWA caching** for offline access
    - Still handles authentication redirects properly
 
-### 5. **Offline Fallback Page** ([offline/page.tsx](../apps/pos/src/app/offline/page.tsx))
+### 5. **Offline Fallback Page** ([offline/page.tsx](../../apps/pos/src/app/offline/page.tsx))
    - Minimal standalone page shown when a page isn't cached
    - **Auto-reloads when connection is restored**
    - Provides "Try Again" and "Go Back" options
    - Works without React or external dependencies
 
-### 6. **PWA Update Notifications** ([pwa-installer.tsx](../apps/pos/src/components/pwa-installer.tsx))
+### 6. **PWA Update Notifications** ([pwa-installer.tsx](../../apps/pos/src/components/pwa-installer.tsx))
    - Detects when new version is available
    - Shows toast notification with refresh option
    - Checks for updates every hour
@@ -269,15 +269,15 @@ Potential improvements for offline functionality:
 
 ## Related Files
 
-- **Configuration**: [apps/pos/next.config.ts](../apps/pos/next.config.ts)
-- **Manifest**: [apps/pos/public/manifest.json](../apps/pos/public/manifest.json)
-- **Hooks**: [apps/pos/src/hooks/use-online-status.ts](../apps/pos/src/hooks/use-online-status.ts)
+- **Configuration**: [apps/pos/next.config.ts](../../apps/pos/next.config.ts)
+- **Manifest**: [apps/pos/public/manifest.json](../../apps/pos/public/manifest.json)
+- **Hooks**: [apps/pos/src/hooks/use-online-status.ts](../../apps/pos/src/hooks/use-online-status.ts)
 - **Components**:
-  - [apps/pos/src/components/offline-indicator.tsx](../apps/pos/src/components/offline-indicator.tsx)
-  - [apps/pos/src/components/pwa-installer.tsx](../apps/pos/src/components/pwa-installer.tsx)
-  - [apps/pos/src/components/providers.tsx](../apps/pos/src/components/providers.tsx)
+  - [apps/pos/src/components/offline-indicator.tsx](../../apps/pos/src/components/offline-indicator.tsx)
+  - [apps/pos/src/components/pwa-installer.tsx](../../apps/pos/src/components/pwa-installer.tsx)
+  - [apps/pos/src/components/providers.tsx](../../apps/pos/src/components/providers.tsx)
 - **Pages**:
-  - [apps/pos/src/app/layout.tsx](../apps/pos/src/app/layout.tsx)
-  - [apps/pos/src/app/offline/page.tsx](../apps/pos/src/app/offline/page.tsx)
-- **Middleware**: [apps/pos/src/middleware.ts](../apps/pos/src/middleware.ts)
-- **API Client**: [apps/pos/src/lib/api-client.ts](../apps/pos/src/lib/api-client.ts)
+  - [apps/pos/src/app/layout.tsx](../../apps/pos/src/app/layout.tsx)
+  - [apps/pos/src/app/offline/page.tsx](../../apps/pos/src/app/offline/page.tsx)
+- **Middleware**: [apps/pos/src/middleware.ts](../../apps/pos/src/middleware.ts)
+- **API Client**: [apps/pos/src/lib/api-client.ts](../../apps/pos/src/lib/api-client.ts)

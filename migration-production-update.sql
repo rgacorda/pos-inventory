@@ -16,8 +16,7 @@
 --
 -- If any line fails, or any total at the end differs from the start, nothing is
 -- changed. Running it twice is safe. It records what it did, so the backend does
--- not repeat it. The full steps are in docs/DEPLOYMENT_GUIDE.md, "Updating a
--- Live Store".
+-- not repeat it. The full steps are in docs/deployment/updating.md.
 
 \set ON_ERROR_STOP on
 BEGIN;

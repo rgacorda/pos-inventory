@@ -1,0 +1,98 @@
+# Features
+
+What each app does. Who may do what is in [Architecture](architecture.md#roles).
+
+## POS
+
+| Page | What it is for |
+| --- | --- |
+| Point of Sale (`/`) | Scan or search products, take payment, print the receipt |
+| Transactions (`/transactions`) | Today's sales on this register, by payment method and status |
+| Scan Receipt (`/scan`) | Find a sale by the barcode on its receipt, to reprint or exchange it |
+| Catalog Product (`/products`) | Look up products and prices |
+| Select terminal (`/select-terminal`) | Choose which register this device is. Needed once |
+
+- **Prices:** by piece, half pack, or pack, with an optional add-on and a convenience fee.
+- **Payments:** cash, card, digital wallet, or store credit.
+- **Manual items:** sell something that is not in the catalog. These have no stock.
+- **Customers:** find one by phone or name, register a new one, and earn or use loyalty points.
+- **Exchange:** return items from a sale and use their value for new ones. Asks for the PIN.
+- **Settings:** receipt paper of 58 mm or 80 mm, rounding up the amount due, a test print, and the PIN.
+
+The four-digit PIN is asked before removing an item, clearing the order, adding a manual item, or starting an exchange. It is `0000` until you change it, and every register has its own.
+
+**Keyboard**
+
+| Where | Keys |
+| --- | --- |
+| Product search | ↑ ↓ to choose, Enter to pick |
+| Adding a product | Arrows change the pieces, half packs, and packs. Space turns the add-on on or off, C the convenience fee. Enter adds it |
+| Anywhere on the sales page | A barcode scanner works without clicking first |
+
+## Inventory
+
+### Overview
+
+- **Dashboard:** today's sales and orders compared with yesterday.
+- **Reports:** one date range for five tabs.
+  - *Overview:* sales, profit, or orders per day, compared with the period before
+  - *Products:* what each product earned, its margin, and what changed
+  - *Stock:* what to reorder, how many days are left, and what stopped selling
+  - *Financials:* profit and loss, expenses, purchases, and inventory value
+  - *Hours & staff:* busy hours, cashiers, terminals, and payment methods
+
+### Stock
+
+- **Products:** add, edit, and archive. A product can also have unlimited stock, which is never counted.
+- **Price & Margin:** prices, margins, and markups of every product.
+  - New prices can be saved one product at a time or all at once. All of them are saved, or none.
+  - Admins can change many prices together, with a preview first.
+  - Every change is in the price history, and an admin can restore an earlier price.
+- **Variance Inventory:** staff count the shelves during a counting window. An admin compares the counts with the system and applies the corrections. Counts can also be imported from a PDF.
+- **Deliveries:** stock is added when a delivery is marked as received. The top of the page compares this month and last month: what was received, and for admins also what the sold products cost.
+- **Return Items:** goods sent back to a supplier. Stock is taken off when the return is recorded, and replacements are added when it is resolved.
+- **Suppliers:** contact details, average purchases, and incentives.
+
+### Sales
+
+- **Orders:** every sale, with its details and a receipt reprint. Managers and admins can void or exchange a sale.
+- **Manual Items:** what was sold without being in the catalog.
+- **Customers:** loyalty members and their points. An admin can reset all points.
+- **Expenses:** electricity, water, internet, wages, rent, and others, with a photo of the receipt.
+
+**Voiding a sale** returns the stock, refunds the payment, and reverses the points. The sale stays in the list as Voided. A sale that was exchanged cannot be voided until its exchange is voided.
+
+### Review
+
+| Tab | Shows |
+| --- | --- |
+| Shortages | Sales that took more than the recorded stock |
+| Problems | Products priced below cost, and sales that brought in less than their cost |
+| Duplicates | Products that may have been entered twice |
+| Edited | Products and deliveries that somebody changed |
+| Archive | Archived products, deliveries, and returns, to restore or delete |
+
+Managers only see Shortages.
+
+**How duplicates are found**
+
+| Reason | Matches | Example |
+| --- | --- | --- |
+| Same barcode | The same code, also when it was typed with spaces or dashes, or used as the SKU | |
+| Same name | The same words and size, written another way | "Coke 1.5 Liter" and "Coke 1500ml" |
+| Similar name | A typo, a short form, a missing size, or an extra word | "DM Ketchup 320g" and "Del Monte Ketchup 320g" |
+
+Different sizes never match by name, and neither do names with one word swapped, such as another flavor. A pair marked as not duplicates is not listed again. Nothing is merged or deleted by itself. Short brand names such as DM are listed in `SHORT_BRANDS` in [product-duplicates.ts](../apps/backend-api/src/modules/products/product-duplicates.ts).
+
+### Administration
+
+- **Users:** the people of this store and their roles. The subscription plan limits how many.
+- **Organization:** the store's name, address, and subscription. The name is printed on receipts.
+- **Terminals:** the registers, when each one last synced, and a button to ask one to sync now.
+
+## Super Admin
+
+- **Dashboard:** the number of stores and subscriptions.
+- **Organizations:** create, edit, activate, or deactivate a store, and manage its subscription.
+- **System Users:** sign out every session of every store.
+- **System Reports:** not built yet.
