@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiClient } from "@/lib/api-client";
+import { MonthStock } from "@/components/deliveries/month-stock";
 import { visibleEditHistory } from "@/lib/edit-history";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -124,11 +125,6 @@ interface InventoryDelivery {
       quantity: number;
     }>;
   }> | null;
-}
-
-function formatMoney(amount: number) {
-  const value = Number(amount);
-  return `₱${(Number.isFinite(value) ? value : 0).toFixed(2)}`;
 }
 
 /** Received deliveries only. Pending and cancelled rows stay in the table. */
@@ -468,24 +464,18 @@ export default function InventoryDeliveriesPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-lg border px-4 py-3">
-              <p className="text-sm text-muted-foreground">Last month</p>
-              <p className="text-xs text-muted-foreground">
-                {format(monthTotals.previousMonth, "MMMM yyyy")} · received
-              </p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">
-                {formatMoney(monthTotals.previousTotal)}
-              </p>
-            </div>
-            <div className="rounded-lg border px-4 py-3">
-              <p className="text-sm text-muted-foreground">This month</p>
-              <p className="text-xs text-muted-foreground">
-                {format(monthTotals.currentMonth, "MMMM yyyy")} · received
-              </p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">
-                {formatMoney(monthTotals.currentTotal)}
-              </p>
-            </div>
+            <MonthStock
+              label="Last month"
+              month={monthTotals.previousMonth}
+              received={monthTotals.previousTotal}
+              showSold={isAdmin}
+            />
+            <MonthStock
+              label="This month"
+              month={monthTotals.currentMonth}
+              received={monthTotals.currentTotal}
+              showSold={isAdmin}
+            />
           </div>
           <TableArea {...area} busy={loading}>
             <Table>
