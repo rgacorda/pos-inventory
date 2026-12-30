@@ -21,6 +21,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  TableArea,
+  TableLoading,
+  TablePager,
+  usePagedRows,
+} from "@/components/table-area";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -137,6 +143,7 @@ export default function CustomersPage() {
       c.phone.includes(q)
     );
   });
+  const customerPages = usePagedRows(filteredCustomers, 20, searchQuery);
 
   const handleAddSubmit = async () => {
     if (!formName.trim() || !formPhone.trim()) return;
@@ -301,68 +308,71 @@ export default function CustomersPage() {
           </div>
         </CardHeader>
         <CardContent>
-          {loading ? (
-            <p className="text-muted-foreground text-sm text-center py-8">Loading customers...</p>
+          {loading && customers.length === 0 ? (
+            <TableLoading label="Loading customers..." />
           ) : filteredCustomers.length === 0 ? (
             <p className="text-muted-foreground text-sm text-center py-8">
               {searchQuery ? "No customers match your search." : "No loyalty customers yet."}
             </p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Phone</TableHead>
-                  <TableHead className="text-right">Points</TableHead>
-                  <TableHead className="text-right">Total Spent</TableHead>
-                  <TableHead>Registered</TableHead>
-                  <TableHead className="text-center">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredCustomers.map((customer) => (
-                  <TableRow key={customer.id}>
-                    <TableCell className="font-medium">{customer.name}</TableCell>
-                    <TableCell className="font-mono text-sm">{customer.phone}</TableCell>
-                    <TableCell className="text-right">
-                      <span className="inline-flex items-center gap-1 font-bold text-yellow-700">
-                        <IconStar className="h-3.5 w-3.5 text-yellow-500" />
-                        {customer.totalPoints.toLocaleString()}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      ₱{Number(customer.totalSpent).toLocaleString("en-PH", { minimumFractionDigits: 2 })}
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground">
-                      {formatDate(customer.createdAt)}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-8 px-2"
-                          onClick={() => openTransactionsDialog(customer)}
-                          title="View point history"
-                        >
-                          <IconHistory className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-8 px-2"
-                          onClick={() => openEditDialog(customer)}
-                          title="Edit customer"
-                        >
-                          <IconEdit className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    </TableCell>
+            <TableArea {...customerPages.area} busy={loading}>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Phone</TableHead>
+                    <TableHead className="text-right">Points</TableHead>
+                    <TableHead className="text-right">Total Spent</TableHead>
+                    <TableHead>Registered</TableHead>
+                    <TableHead className="text-center">Actions</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {customerPages.pageRows.map((customer) => (
+                    <TableRow key={customer.id}>
+                      <TableCell className="font-medium">{customer.name}</TableCell>
+                      <TableCell className="font-mono text-sm">{customer.phone}</TableCell>
+                      <TableCell className="text-right">
+                        <span className="inline-flex items-center gap-1 font-bold text-yellow-700">
+                          <IconStar className="h-3.5 w-3.5 text-yellow-500" />
+                          {customer.totalPoints.toLocaleString()}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        ₱{Number(customer.totalSpent).toLocaleString("en-PH", { minimumFractionDigits: 2 })}
+                      </TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        {formatDate(customer.createdAt)}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 px-2"
+                            onClick={() => openTransactionsDialog(customer)}
+                            title="View point history"
+                          >
+                            <IconHistory className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 px-2"
+                            onClick={() => openEditDialog(customer)}
+                            title="Edit customer"
+                          >
+                            <IconEdit className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableArea>
           )}
+          <TablePager {...customerPages.pager} noun="customers" />
         </CardContent>
       </Card>
 
@@ -463,7 +473,7 @@ export default function CustomersPage() {
               </span>
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[400px] overflow-y-auto">
+          <TableArea className="max-h-[400px]">
             {transactionsLoading ? (
               <p className="text-center text-sm text-muted-foreground py-8">Loading...</p>
             ) : transactions.length === 0 ? (
@@ -517,7 +527,7 @@ export default function CustomersPage() {
                 </TableBody>
               </Table>
             )}
-          </div>
+          </TableArea>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowTransactionsDialog(false)}>
               Close

@@ -47,6 +47,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  TableArea,
+  TablePager,
+} from "@/components/table-area";
 import { Textarea } from "@/components/ui/textarea";
 import { apiClient, type PricingProduct } from "@/lib/api-client";
 import { categoryOptions, peso, signedPeso } from "@/lib/pricing";
@@ -457,116 +461,104 @@ export function PriceTable({
 
       <Card>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Product</TableHead>
-                <TableHead className="text-right">Unit cost</TableHead>
-                {PRICE_FORMATS.map((key) => (
-                  <TableHead key={key}>
-                    {PRICE_FORMAT_LABELS[key]} price, margin, and markup
-                  </TableHead>
-                ))}
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {visible.map(({ product, pricing }) => {
-                const rowEdits = editsOf(product);
-                const cost = Number(product.cost) || 0;
-                return (
-                  <TableRow key={product.id}>
-                    <TableCell className="align-top">
-                      <div className="max-w-64 whitespace-normal font-medium">
-                        {product.name}{" "}
-                        {product.status !== "ACTIVE" ? (
-                          <Badge variant="outline">Inactive</Badge>
-                        ) : null}{" "}
-                        <BulkRuleBadge rule={product.bulkPricing} />
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        {[product.sku, product.category?.trim()]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </div>
-                    </TableCell>
-                    <TableCell className="pt-3.5 text-right align-top tabular-nums">
-                      {cost > 0 ? peso(cost) : "—"}
-                    </TableCell>
-                    {PRICE_FORMATS.map((key) => priceCells(product, pricing, key))}
-                    <TableCell className="text-right align-top">
-                      <div className="flex justify-end gap-2">
-                        {rowEdits.length > 0 ? (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => discard(product.id)}
-                            >
-                              Undo
-                            </Button>
-                            <Button
-                              size="sm"
-                              disabled={rowEdits.some((edit) => edit.error)}
-                              onClick={() => {
-                                setNote("");
-                                setConfirming(product);
-                              }}
-                            >
-                              Save
-                            </Button>
-                          </>
-                        ) : null}
-                        {isAdmin ? (
-                          <BulkRuleMenu
-                            product={product}
-                            onChanged={(bulkPricing: BulkPricingRule) =>
-                              onSaved(product.id, { bulkPricing })
-                            }
-                          />
-                        ) : null}
-                      </div>
+          <TableArea
+            page={currentPage}
+            pageCount={lastPage}
+            resetKey={`${search}|${level}|${sort}`}
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Product</TableHead>
+                  <TableHead className="text-right">Unit cost</TableHead>
+                  {PRICE_FORMATS.map((key) => (
+                    <TableHead key={key}>
+                      {PRICE_FORMAT_LABELS[key]} price, margin, and markup
+                    </TableHead>
+                  ))}
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visible.map(({ product, pricing }) => {
+                  const rowEdits = editsOf(product);
+                  const cost = Number(product.cost) || 0;
+                  return (
+                    <TableRow key={product.id}>
+                      <TableCell className="align-top">
+                        <div className="max-w-64 whitespace-normal font-medium">
+                          {product.name}{" "}
+                          {product.status !== "ACTIVE" ? (
+                            <Badge variant="outline">Inactive</Badge>
+                          ) : null}{" "}
+                          <BulkRuleBadge rule={product.bulkPricing} />
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {[product.sku, product.category?.trim()]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      </TableCell>
+                      <TableCell className="pt-3.5 text-right align-top tabular-nums">
+                        {cost > 0 ? peso(cost) : "—"}
+                      </TableCell>
+                      {PRICE_FORMATS.map((key) => priceCells(product, pricing, key))}
+                      <TableCell className="text-right align-top">
+                        <div className="flex justify-end gap-2">
+                          {rowEdits.length > 0 ? (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => discard(product.id)}
+                              >
+                                Undo
+                              </Button>
+                              <Button
+                                size="sm"
+                                disabled={rowEdits.some((edit) => edit.error)}
+                                onClick={() => {
+                                  setNote("");
+                                  setConfirming(product);
+                                }}
+                              >
+                                Save
+                              </Button>
+                            </>
+                          ) : null}
+                          {isAdmin ? (
+                            <BulkRuleMenu
+                              product={product}
+                              onChanged={(bulkPricing: BulkPricingRule) =>
+                                onSaved(product.id, { bulkPricing })
+                              }
+                            />
+                          ) : null}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+                {visible.length === 0 ? (
+                  <TableRow>
+                    <TableCell
+                      colSpan={6}
+                      className="py-8 text-center text-muted-foreground"
+                    >
+                      {loading ? "Loading prices…" : "No products match."}
                     </TableCell>
                   </TableRow>
-                );
-              })}
-              {visible.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={6}
-                    className="py-8 text-center text-muted-foreground"
-                  >
-                    {loading ? "Loading prices…" : "No products match."}
-                  </TableCell>
-                </TableRow>
-              ) : null}
-            </TableBody>
-          </Table>
-          {lastPage > 1 ? (
-            <div className="flex items-center justify-between pt-3">
-              <p className="text-sm text-muted-foreground">
-                Page {currentPage} of {lastPage}
-              </p>
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={currentPage <= 1}
-                  onClick={() => setPage(currentPage - 1)}
-                >
-                  Previous
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={currentPage >= lastPage}
-                  onClick={() => setPage(currentPage + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          ) : null}
+                ) : null}
+              </TableBody>
+            </Table>
+          </TableArea>
+          <TablePager
+            page={currentPage}
+            pageSize={PAGE_SIZE}
+            total={rows.length}
+            onPageChange={setPage}
+            noun="products"
+          />
         </CardContent>
       </Card>
 

@@ -18,6 +18,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  TableArea,
+  TableLoading,
+  TablePager,
+} from "@/components/table-area";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -116,6 +121,8 @@ export default function OrdersPage() {
   );
   const [showReceiptDialog, setShowReceiptDialog] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
+  /** The page the rows on screen belong to, while the next one loads. */
+  const [shownPage, setShownPage] = useState(1);
   const [timeSort, setTimeSort] = useState<"asc" | "desc">("desc");
   const itemsPerPage = 20;
   const requestSeq = useRef(0);
@@ -161,6 +168,7 @@ export default function OrdersPage() {
           ? result.length
           : Number(result?.total ?? 0);
         setOrders(rows);
+        setShownPage(page);
         setTotalOrders(Number.isFinite(total) ? total : 0);
         hasLoaded.current = true;
 
@@ -389,13 +397,14 @@ export default function OrdersPage() {
           </div>
         </CardHeader>
         <CardContent>
-          <div
-            className={`max-h-[600px] overflow-auto ${refreshing ? "opacity-60" : ""}`}
+          <TableArea
+            page={shownPage}
+            pageCount={totalPages}
+            resetKey={filterKey}
+            busy={refreshing}
           >
             {loading ? (
-              <div className="flex items-center justify-center py-12">
-                <div className="text-muted-foreground">Loading orders...</div>
-              </div>
+              <TableLoading label="Loading orders..." />
             ) : orders.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12">
                 <ShoppingCart className="h-12 w-12 text-muted-foreground mb-4" />
@@ -492,64 +501,15 @@ export default function OrdersPage() {
                 </TableBody>
               </Table>
             )}
-          </div>
-          {/* Pagination */}
-          {!loading && totalOrders > 0 && (
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-4">
-              <p className="text-sm text-muted-foreground">
-                Showing {(currentPage - 1) * itemsPerPage + 1} to{" "}
-                {Math.min(currentPage * itemsPerPage, totalOrders)} of{" "}
-                {totalOrders} results
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  disabled={currentPage === 1}
-                >
-                  Previous
-                </Button>
-                <div className="flex items-center gap-1">
-                  {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
-                    let pageNum;
-                    if (totalPages <= 5) {
-                      pageNum = i + 1;
-                    } else if (currentPage <= 3) {
-                      pageNum = i + 1;
-                    } else if (currentPage >= totalPages - 2) {
-                      pageNum = totalPages - 4 + i;
-                    } else {
-                      pageNum = currentPage - 2 + i;
-                    }
-                    return (
-                      <Button
-                        key={pageNum}
-                        variant={
-                          currentPage === pageNum ? "default" : "outline"
-                        }
-                        size="sm"
-                        onClick={() => setCurrentPage(pageNum)}
-                        className="w-8"
-                      >
-                        {pageNum}
-                      </Button>
-                    );
-                  })}
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    setCurrentPage((p) => Math.min(totalPages, p + 1))
-                  }
-                  disabled={currentPage === totalPages}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          )}
+          </TableArea>
+          <TablePager
+            page={currentPage}
+            pageSize={itemsPerPage}
+            total={loading ? 0 : totalOrders}
+            onPageChange={setCurrentPage}
+            noun="orders"
+            showTotal
+          />
         </CardContent>
       </Card>
 

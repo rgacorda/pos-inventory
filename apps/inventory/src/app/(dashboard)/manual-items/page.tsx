@@ -17,6 +17,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  TableArea,
+  TableLoading,
+  TablePager,
+  usePagedRows,
+} from "@/components/table-area";
 import { Input } from "@/components/ui/input";
 import { apiClient } from "@/lib/api-client";
 import { Search, Package } from "lucide-react";
@@ -72,6 +78,8 @@ export default function ManualItemsPage() {
       item.order?.cashierName?.toLowerCase().includes(search)
     );
   });
+
+  const itemPages = usePagedRows(filteredItems, 20, searchQuery);
 
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat("en-PH", {
@@ -145,11 +153,9 @@ export default function ManualItemsPage() {
             </div>
           </div>
 
-          <div className="max-h-[600px] overflow-auto">
+          <TableArea {...itemPages.area}>
             {loading ? (
-              <div className="flex items-center justify-center py-12">
-                <div className="text-muted-foreground">Loading manual items...</div>
-              </div>
+              <TableLoading label="Loading manual items..." />
             ) : filteredItems.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12">
                 <Package className="h-12 w-12 text-muted-foreground mb-4" />
@@ -172,7 +178,7 @@ export default function ManualItemsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredItems.map((item) => (
+                  {itemPages.pageRows.map((item) => (
                     <TableRow key={item.id}>
                       <TableCell className="font-medium">{item.name}</TableCell>
                       <TableCell>
@@ -197,7 +203,8 @@ export default function ManualItemsPage() {
                 </TableBody>
               </Table>
             )}
-          </div>
+          </TableArea>
+          <TablePager {...itemPages.pager} noun="items" />
         </CardContent>
       </Card>
     </div>

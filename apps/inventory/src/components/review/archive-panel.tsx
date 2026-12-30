@@ -22,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { TableArea, TableLoading } from "@/components/table-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
@@ -272,11 +273,7 @@ export function ArchivePanel() {
   }
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-muted-foreground">Loading...</div>
-      </div>
-    );
+    return <TableLoading label="Loading the archive..." />;
   }
 
   const archivedTotal = products.length + deliveries.length + returns.length;
@@ -439,7 +436,7 @@ export function ArchivePanel() {
                 : ""}
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-80 overflow-auto rounded-md border">
+          <TableArea className="max-h-80 rounded-md border">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -466,7 +463,7 @@ export function ArchivePanel() {
                 ))}
               </TableBody>
             </Table>
-          </div>
+          </TableArea>
         </DialogContent>
       </Dialog>
 
@@ -573,7 +570,7 @@ function ArchiveTable({
   }>;
 }) {
   return (
-    <div className="max-h-[600px] overflow-auto rounded-md border">
+    <TableArea className="rounded-md border">
       <Table>
         <TableHeader>
           <TableRow>
@@ -609,6 +606,6 @@ function ArchiveTable({
           )}
         </TableBody>
       </Table>
-    </div>
+    </TableArea>
   );
 }

@@ -61,6 +61,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  TableArea,
+  TablePager,
+} from "@/components/table-area";
 import { Textarea } from "@/components/ui/textarea";
 import { apiClient, type PricingProduct } from "@/lib/api-client";
 import { categoryOptions, matchesSearch, peso, signedPeso } from "@/lib/pricing";
@@ -598,140 +602,124 @@ export function BulkAdjustment({
 
           <Card>
             <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-8">
-                      <Checkbox
-                        aria-label="Select all eligible products"
-                        title="Select all eligible products"
-                        disabled={eligible.length === 0}
-                        checked={
-                          allSelected
-                            ? true
-                            : eligible.some((row) => row.selected)
-                              ? "indeterminate"
-                              : false
-                        }
-                        onCheckedChange={() =>
-                          setUnselected(
-                            allSelected
-                              ? new Set(eligible.map((row) => row.product.id))
-                              : new Set(),
-                          )
-                        }
-                      />
-                    </TableHead>
-                    <TableHead>Product</TableHead>
-                    <TableHead>Format</TableHead>
-                    <TableHead className="text-right">Current price</TableHead>
-                    <TableHead className="text-right">New price</TableHead>
-                    <TableHead>Old margin</TableHead>
-                    <TableHead>New margin</TableHead>
-                    <TableHead>Status</TableHead>
-                  </TableRow>
-                </TableHeader>
-                {visible.map((row) => (
-                  <TableBody key={row.product.id} className="border-b last:border-0">
-                    {row.lines.map((line, index) => {
-                      const text = lineNote(line, row.selected);
-                      return (
-                        <TableRow
-                          key={line.current.format}
-                          className="border-0 *:align-top"
-                        >
-                          {index === 0 ? (
-                            <>
-                              <TableCell rowSpan={row.lines.length}>
-                                <Checkbox
-                                  className="mt-0.5"
-                                  aria-label={`Change ${row.product.name}`}
-                                  checked={row.selected}
-                                  disabled={row.product.bulkPricing === "PROTECTED"}
-                                  onCheckedChange={(on) =>
-                                    select(row.product, on === true)
-                                  }
-                                />
-                              </TableCell>
-                              <TableCell rowSpan={row.lines.length}>
-                                <div className="max-w-64 whitespace-normal font-medium">
-                                  {row.product.name}
-                                </div>
-                                <div className="text-xs text-muted-foreground">
-                                  {row.product.sku}
-                                </div>
-                              </TableCell>
-                            </>
-                          ) : null}
-                          <TableCell>{PRICE_FORMAT_LABELS[line.current.format]}</TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {peso(line.current.price)}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            <span className={line.changes ? "font-semibold" : undefined}>
-                              {peso(line.price)}
-                            </span>
-                            {text ? (
-                              <div className="text-xs text-amber-700 dark:text-amber-300">
-                                {text}
-                              </div>
-                            ) : null}
-                          </TableCell>
-                          <TableCell>
-                            <MarginBadge
-                              margin={line.current.margin}
-                              thresholds={thresholds}
-                            />
-                          </TableCell>
-                          <TableCell>
-                            <MarginBadge margin={line.margin} thresholds={thresholds} />
-                          </TableCell>
-                          {index === 0 ? (
-                            <TableCell rowSpan={row.lines.length}>{status(row)}</TableCell>
-                          ) : null}
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                ))}
-                {visible.length === 0 ? (
-                  <TableBody>
+              <TableArea page={currentPage} pageCount={lastPage}>
+                <Table>
+                  <TableHeader>
                     <TableRow>
-                      <TableCell
-                        colSpan={8}
-                        className="py-8 text-center text-muted-foreground"
-                      >
-                        {loading ? "Loading products…" : "No products match."}
-                      </TableCell>
+                      <TableHead className="w-8">
+                        <Checkbox
+                          aria-label="Select all eligible products"
+                          title="Select all eligible products"
+                          disabled={eligible.length === 0}
+                          checked={
+                            allSelected
+                              ? true
+                              : eligible.some((row) => row.selected)
+                                ? "indeterminate"
+                                : false
+                          }
+                          onCheckedChange={() =>
+                            setUnselected(
+                              allSelected
+                                ? new Set(eligible.map((row) => row.product.id))
+                                : new Set(),
+                            )
+                          }
+                        />
+                      </TableHead>
+                      <TableHead>Product</TableHead>
+                      <TableHead>Format</TableHead>
+                      <TableHead className="text-right">Current price</TableHead>
+                      <TableHead className="text-right">New price</TableHead>
+                      <TableHead>Old margin</TableHead>
+                      <TableHead>New margin</TableHead>
+                      <TableHead>Status</TableHead>
                     </TableRow>
-                  </TableBody>
-                ) : null}
-              </Table>
-              {lastPage > 1 ? (
-                <div className="flex items-center justify-between pt-3">
-                  <p className="text-sm text-muted-foreground">
-                    Page {currentPage} of {lastPage}
-                  </p>
-                  <div className="flex gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={currentPage <= 1}
-                      onClick={() => setPage(currentPage - 1)}
-                    >
-                      Previous
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={currentPage >= lastPage}
-                      onClick={() => setPage(currentPage + 1)}
-                    >
-                      Next
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
+                  </TableHeader>
+                  {visible.map((row) => (
+                    <TableBody key={row.product.id} className="border-b last:border-0">
+                      {row.lines.map((line, index) => {
+                        const text = lineNote(line, row.selected);
+                        return (
+                          <TableRow
+                            key={line.current.format}
+                            className="border-0 *:align-top"
+                          >
+                            {index === 0 ? (
+                              <>
+                                <TableCell rowSpan={row.lines.length}>
+                                  <Checkbox
+                                    className="mt-0.5"
+                                    aria-label={`Change ${row.product.name}`}
+                                    checked={row.selected}
+                                    disabled={row.product.bulkPricing === "PROTECTED"}
+                                    onCheckedChange={(on) =>
+                                      select(row.product, on === true)
+                                    }
+                                  />
+                                </TableCell>
+                                <TableCell rowSpan={row.lines.length}>
+                                  <div className="max-w-64 whitespace-normal font-medium">
+                                    {row.product.name}
+                                  </div>
+                                  <div className="text-xs text-muted-foreground">
+                                    {row.product.sku}
+                                  </div>
+                                </TableCell>
+                              </>
+                            ) : null}
+                            <TableCell>{PRICE_FORMAT_LABELS[line.current.format]}</TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              {peso(line.current.price)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              <span className={line.changes ? "font-semibold" : undefined}>
+                                {peso(line.price)}
+                              </span>
+                              {text ? (
+                                <div className="text-xs text-amber-700 dark:text-amber-300">
+                                  {text}
+                                </div>
+                              ) : null}
+                            </TableCell>
+                            <TableCell>
+                              <MarginBadge
+                                margin={line.current.margin}
+                                thresholds={thresholds}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <MarginBadge margin={line.margin} thresholds={thresholds} />
+                            </TableCell>
+                            {index === 0 ? (
+                              <TableCell rowSpan={row.lines.length}>{status(row)}</TableCell>
+                            ) : null}
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  ))}
+                  {visible.length === 0 ? (
+                    <TableBody>
+                      <TableRow>
+                        <TableCell
+                          colSpan={8}
+                          className="py-8 text-center text-muted-foreground"
+                        >
+                          {loading ? "Loading products…" : "No products match."}
+                        </TableCell>
+                      </TableRow>
+                    </TableBody>
+                  ) : null}
+                </Table>
+              </TableArea>
+              <TablePager
+                page={currentPage}
+                pageSize={PAGE_SIZE}
+                total={shown.length}
+                onPageChange={setPage}
+                noun="products"
+              />
             </CardContent>
           </Card>
         </>

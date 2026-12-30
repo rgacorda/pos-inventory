@@ -31,6 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { TableArea } from "@/components/table-area";
 import { apiClient, type PricingProduct } from "@/lib/api-client";
 import { categoryOptions, peso } from "@/lib/pricing";
 import { ERROR_MESSAGES, showErrorFromException } from "@/lib/toast-utils";
@@ -164,109 +165,111 @@ export function CategoryMargins({
 
       <Card>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Category</TableHead>
-                <TableHead className="text-right">Low margin</TableHead>
-                <TableHead className="text-right">Below cost</TableHead>
-                <TableHead>Simple average</TableHead>
-                <TableHead>Weighted average</TableHead>
-                <TableHead className="text-right">Gross profit</TableHead>
-                <TableHead>Lowest</TableHead>
-                <TableHead>Highest</TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map(({ key, label, summary }) => {
-                const sold = summary.revenue + summary.uncostedRevenue;
-                return (
-                  <TableRow key={key} className="*:align-top">
-                    <TableCell>
-                      <div className="max-w-52 whitespace-normal font-medium">
-                        {label}
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        {summary.productCount}{" "}
-                        {summary.productCount === 1 ? "product" : "products"}
-                        {summary.noCostCount
-                          ? `, ${summary.noCostCount} without a cost`
-                          : ""}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {summary.lowCount}
-                    </TableCell>
-                    <TableCell
-                      className={
-                        summary.negativeCount
-                          ? "text-right font-semibold text-red-600 tabular-nums"
-                          : "text-right tabular-nums"
-                      }
-                    >
-                      {summary.negativeCount}
-                    </TableCell>
-                    <TableCell>
-                      <MarginBadge
-                        margin={summary.simpleAverage}
-                        thresholds={thresholds}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      {summary.weightedAverage == null ? (
-                        <span className="text-muted-foreground">
-                          {!sales ? "…" : sold > 0 ? "No cost on sales" : "No sales"}
-                        </span>
-                      ) : (
+          <TableArea>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Category</TableHead>
+                  <TableHead className="text-right">Low margin</TableHead>
+                  <TableHead className="text-right">Below cost</TableHead>
+                  <TableHead>Simple average</TableHead>
+                  <TableHead>Weighted average</TableHead>
+                  <TableHead className="text-right">Gross profit</TableHead>
+                  <TableHead>Lowest</TableHead>
+                  <TableHead>Highest</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map(({ key, label, summary }) => {
+                  const sold = summary.revenue + summary.uncostedRevenue;
+                  return (
+                    <TableRow key={key} className="*:align-top">
+                      <TableCell>
+                        <div className="max-w-52 whitespace-normal font-medium">
+                          {label}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {summary.productCount}{" "}
+                          {summary.productCount === 1 ? "product" : "products"}
+                          {summary.noCostCount
+                            ? `, ${summary.noCostCount} without a cost`
+                            : ""}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {summary.lowCount}
+                      </TableCell>
+                      <TableCell
+                        className={
+                          summary.negativeCount
+                            ? "text-right font-semibold text-red-600 tabular-nums"
+                            : "text-right tabular-nums"
+                        }
+                      >
+                        {summary.negativeCount}
+                      </TableCell>
+                      <TableCell>
                         <MarginBadge
-                          margin={summary.weightedAverage}
+                          margin={summary.simpleAverage}
                           thresholds={thresholds}
                         />
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {summary.revenue > 0 ? peso(summary.grossProfit) : "—"}
-                      {summary.revenue > 0 ? (
-                        <div className="text-xs text-muted-foreground">
-                          on {peso(summary.revenue)}
-                        </div>
-                      ) : null}
-                      {summary.uncostedRevenue > 0 ? (
-                        <div className="text-xs text-amber-700 dark:text-amber-300">
-                          {peso(summary.uncostedRevenue)} sold without a cost
-                        </div>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>{extreme(summary.lowest)}</TableCell>
-                    <TableCell>{extreme(summary.highest)}</TableCell>
-                    <TableCell className="text-right">
-                      {onAdjust ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          aria-label={`Adjust prices of ${label}`}
-                          onClick={() => onAdjust(key)}
-                        >
-                          Adjust
-                        </Button>
-                      ) : null}
+                      </TableCell>
+                      <TableCell>
+                        {summary.weightedAverage == null ? (
+                          <span className="text-muted-foreground">
+                            {!sales ? "…" : sold > 0 ? "No cost on sales" : "No sales"}
+                          </span>
+                        ) : (
+                          <MarginBadge
+                            margin={summary.weightedAverage}
+                            thresholds={thresholds}
+                          />
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {summary.revenue > 0 ? peso(summary.grossProfit) : "—"}
+                        {summary.revenue > 0 ? (
+                          <div className="text-xs text-muted-foreground">
+                            on {peso(summary.revenue)}
+                          </div>
+                        ) : null}
+                        {summary.uncostedRevenue > 0 ? (
+                          <div className="text-xs text-amber-700 dark:text-amber-300">
+                            {peso(summary.uncostedRevenue)} sold without a cost
+                          </div>
+                        ) : null}
+                      </TableCell>
+                      <TableCell>{extreme(summary.lowest)}</TableCell>
+                      <TableCell>{extreme(summary.highest)}</TableCell>
+                      <TableCell className="text-right">
+                        {onAdjust ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label={`Adjust prices of ${label}`}
+                            onClick={() => onAdjust(key)}
+                          >
+                            Adjust
+                          </Button>
+                        ) : null}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+                {rows.length === 0 ? (
+                  <TableRow>
+                    <TableCell
+                      colSpan={9}
+                      className="py-8 text-center text-muted-foreground"
+                    >
+                      {loading ? "Loading categories…" : "No products match."}
                     </TableCell>
                   </TableRow>
-                );
-              })}
-              {rows.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={9}
-                    className="py-8 text-center text-muted-foreground"
-                  >
-                    {loading ? "Loading categories…" : "No products match."}
-                  </TableCell>
-                </TableRow>
-              ) : null}
-            </TableBody>
-          </Table>
+                ) : null}
+              </TableBody>
+            </Table>
+          </TableArea>
         </CardContent>
       </Card>
       {format !== ALL ? (

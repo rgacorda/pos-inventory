@@ -42,6 +42,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  TableArea,
+  TablePager,
+} from "@/components/table-area";
 import { Textarea } from "@/components/ui/textarea";
 import {
   apiClient,
@@ -88,6 +92,8 @@ export function PriceHistoryPanel({
   const [range, setRange] = useState<DateRange | undefined>();
   const [batch, setBatch] = useState<{ id: string; label: string } | null>(null);
   const [page, setPage] = useState(1);
+  /** The page the rows on screen belong to, while the next one loads. */
+  const [shownPage, setShownPage] = useState(1);
   const [restoring, setRestoring] = useState<PriceChange | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -111,6 +117,7 @@ export function PriceHistoryPanel({
       });
       if (seq !== requestSeq.current) return;
       setRows(next.data);
+      setShownPage(page);
       setTotal(next.total);
     } catch (error) {
       if (seq !== requestSeq.current) return;
@@ -231,150 +238,134 @@ export function PriceHistoryPanel({
 
       <Card>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>When</TableHead>
-                <TableHead>Product</TableHead>
-                <TableHead>Format</TableHead>
-                <TableHead className="text-right">Old price</TableHead>
-                <TableHead className="text-right">New price</TableHead>
-                <TableHead>Margin</TableHead>
-                <TableHead>Changed by</TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell>
-                    {format(new Date(row.createdAt), "MMM d, yyyy h:mm a")}
-                  </TableCell>
-                  <TableCell>
-                    <div className="max-w-64 whitespace-normal font-medium">
-                      {row.productName}
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      {[row.sku, row.category].filter(Boolean).join(" · ")}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    {PRICE_FORMAT_LABELS[row.format]}
-                    {row.format !== "UNIT" ? (
-                      <div className="text-xs text-muted-foreground">
-                        {row.newQuantity || row.previousQuantity} pcs
-                      </div>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {peso(row.previousPrice)}
-                  </TableCell>
-                  <TableCell className="text-right font-semibold tabular-nums">
-                    {peso(row.newPrice)}
-                  </TableCell>
-                  <TableCell>
-                    <span className="flex items-center gap-1">
-                      {row.previousPrice != null ? (
-                        <MarginBadge
-                          margin={row.previousMargin}
-                          thresholds={thresholds}
-                        />
-                      ) : null}
-                      <span aria-label="to">→</span>
-                      {row.newPrice != null ? (
-                        <MarginBadge margin={row.newMargin} thresholds={thresholds} />
-                      ) : (
-                        "Removed"
-                      )}
-                    </span>
-                  </TableCell>
-                  <TableCell>
-                    <div>{row.changedByName}</div>
-                    <Badge variant="outline">{METHODS[row.method]}</Badge>
-                    {row.adjustment ? (
-                      <div className="text-xs">
-                        <Button
-                          variant="link"
-                          className="h-auto p-0 text-xs"
-                          title="Show every price changed at once"
-                          onClick={() =>
-                            filter(setBatch)({
-                              id: row.batchId,
-                              label: `${row.adjustment!.label}, ${row.adjustment!.category ?? "Uncategorized"}`,
-                            })
-                          }
-                        >
-                          {row.adjustment.label} ({row.adjustment.priceCount})
-                        </Button>
-                        {row.adjustment.overridden ? (
-                          <div className="text-muted-foreground">
-                            Exclusion overridden
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    {row.note ? (
-                      <div className="max-w-64 whitespace-pre-wrap text-xs text-muted-foreground">
-                        {row.note}
-                      </div>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {isAdmin && row.restorable ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        title={`Restore ${peso(row.previousPrice)}`}
-                        onClick={() => {
-                          setNote("");
-                          setRestoring(row);
-                        }}
-                      >
-                        Restore
-                      </Button>
-                    ) : null}
-                  </TableCell>
-                </TableRow>
-              ))}
-              {rows.length === 0 ? (
+          <TableArea page={shownPage} pageCount={lastPage} busy={loading}>
+            <Table>
+              <TableHeader>
                 <TableRow>
-                  <TableCell
-                    colSpan={8}
-                    className="py-8 text-center text-muted-foreground"
-                  >
-                    {loading
-                      ? "Loading price history…"
-                      : "No price changes found. Changes are recorded from now on."}
-                  </TableCell>
+                  <TableHead>When</TableHead>
+                  <TableHead>Product</TableHead>
+                  <TableHead>Format</TableHead>
+                  <TableHead className="text-right">Old price</TableHead>
+                  <TableHead className="text-right">New price</TableHead>
+                  <TableHead>Margin</TableHead>
+                  <TableHead>Changed by</TableHead>
+                  <TableHead />
                 </TableRow>
-              ) : null}
-            </TableBody>
-          </Table>
-          {lastPage > 1 ? (
-            <div className="flex items-center justify-between pt-3">
-              <p className="text-sm text-muted-foreground">
-                Page {page} of {lastPage}
-              </p>
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1}
-                  onClick={() => setPage(page - 1)}
-                >
-                  Previous
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= lastPage}
-                  onClick={() => setPage(page + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          ) : null}
+              </TableHeader>
+              <TableBody>
+                {rows.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell>
+                      {format(new Date(row.createdAt), "MMM d, yyyy h:mm a")}
+                    </TableCell>
+                    <TableCell>
+                      <div className="max-w-64 whitespace-normal font-medium">
+                        {row.productName}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {[row.sku, row.category].filter(Boolean).join(" · ")}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      {PRICE_FORMAT_LABELS[row.format]}
+                      {row.format !== "UNIT" ? (
+                        <div className="text-xs text-muted-foreground">
+                          {row.newQuantity || row.previousQuantity} pcs
+                        </div>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {peso(row.previousPrice)}
+                    </TableCell>
+                    <TableCell className="text-right font-semibold tabular-nums">
+                      {peso(row.newPrice)}
+                    </TableCell>
+                    <TableCell>
+                      <span className="flex items-center gap-1">
+                        {row.previousPrice != null ? (
+                          <MarginBadge
+                            margin={row.previousMargin}
+                            thresholds={thresholds}
+                          />
+                        ) : null}
+                        <span aria-label="to">→</span>
+                        {row.newPrice != null ? (
+                          <MarginBadge margin={row.newMargin} thresholds={thresholds} />
+                        ) : (
+                          "Removed"
+                        )}
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      <div>{row.changedByName}</div>
+                      <Badge variant="outline">{METHODS[row.method]}</Badge>
+                      {row.adjustment ? (
+                        <div className="text-xs">
+                          <Button
+                            variant="link"
+                            className="h-auto p-0 text-xs"
+                            title="Show every price changed at once"
+                            onClick={() =>
+                              filter(setBatch)({
+                                id: row.batchId,
+                                label: `${row.adjustment!.label}, ${row.adjustment!.category ?? "Uncategorized"}`,
+                              })
+                            }
+                          >
+                            {row.adjustment.label} ({row.adjustment.priceCount})
+                          </Button>
+                          {row.adjustment.overridden ? (
+                            <div className="text-muted-foreground">
+                              Exclusion overridden
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {row.note ? (
+                        <div className="max-w-64 whitespace-pre-wrap text-xs text-muted-foreground">
+                          {row.note}
+                        </div>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {isAdmin && row.restorable ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          title={`Restore ${peso(row.previousPrice)}`}
+                          onClick={() => {
+                            setNote("");
+                            setRestoring(row);
+                          }}
+                        >
+                          Restore
+                        </Button>
+                      ) : null}
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {rows.length === 0 ? (
+                  <TableRow>
+                    <TableCell
+                      colSpan={8}
+                      className="py-8 text-center text-muted-foreground"
+                    >
+                      {loading
+                        ? "Loading price history…"
+                        : "No price changes found. Changes are recorded from now on."}
+                    </TableCell>
+                  </TableRow>
+                ) : null}
+              </TableBody>
+            </Table>
+          </TableArea>
+          <TablePager
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={total}
+            onPageChange={setPage}
+            noun="changes"
+          />
         </CardContent>
       </Card>
 

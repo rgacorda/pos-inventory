@@ -27,6 +27,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  TableArea,
+  TableLoading,
+} from "@/components/table-area";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -612,11 +616,9 @@ export default function SuppliersPage() {
             </div>
           </div>
 
-          <div className="max-h-[600px] overflow-auto">
-            {loading ? (
-              <div className="flex items-center justify-center py-12">
-                <div className="text-muted-foreground">Loading suppliers...</div>
-              </div>
+          <TableArea resetKey={searchQuery} busy={loading}>
+            {loading && suppliers.length === 0 ? (
+              <TableLoading label="Loading suppliers..." />
             ) : filteredSuppliers.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12">
                 <IconBuildingStore className="h-12 w-12 text-muted-foreground mb-4" />
@@ -741,7 +743,7 @@ export default function SuppliersPage() {
                 </TableBody>
               </Table>
             )}
-          </div>
+          </TableArea>
         </CardContent>
       </Card>
 
@@ -1017,9 +1019,9 @@ export default function SuppliersPage() {
                   </Button>
                 )}
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto rounded-md border">
+              <TableArea className="max-h-none min-h-0 flex-1 rounded-md border">
                 <Table>
-                  <TableHeader className="sticky top-0 z-10 bg-background shadow-sm">
+                  <TableHeader>
                     <TableRow>
                       {isSelectingForDelivery && (
                         <TableHead className="w-10 py-3">
@@ -1234,7 +1236,7 @@ export default function SuppliersPage() {
                     })}
                   </TableBody>
                 </Table>
-              </div>
+              </TableArea>
             </div>
           )}
 
@@ -1334,7 +1336,7 @@ export default function SuppliersPage() {
             ) : incentiveHistory.length > 0 ? (
               <div className="space-y-2">
                 <Label>Recent History</Label>
-                <div className="border rounded-md max-h-40 overflow-y-auto">
+                <TableArea className="max-h-40 rounded-md border">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1359,7 +1361,7 @@ export default function SuppliersPage() {
                       ))}
                     </TableBody>
                   </Table>
-                </div>
+                </TableArea>
               </div>
             ) : null}
           </div>

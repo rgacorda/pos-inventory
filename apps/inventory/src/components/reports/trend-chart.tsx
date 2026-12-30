@@ -27,6 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { TableArea } from "@/components/table-area";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   axisPeso,
@@ -168,7 +169,7 @@ export function TrendChart({ report }: { report: BusinessReport }) {
           </Button>
         </div>
         {asTable ? (
-          <div className="max-h-[320px] overflow-y-auto">
+          <TableArea className="max-h-[320px]">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -203,7 +204,7 @@ export function TrendChart({ report }: { report: BusinessReport }) {
                 ))}
               </TableBody>
             </Table>
-          </div>
+          </TableArea>
         ) : (
           <ChartContainer config={{}} className="aspect-auto h-[320px] w-full">
             <ComposedChart data={rows} margin={{ left: 0, right: 8, top: 8 }}>

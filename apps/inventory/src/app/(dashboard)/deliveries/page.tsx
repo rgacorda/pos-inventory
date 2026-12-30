@@ -22,6 +22,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  TableArea,
+  TableLoading,
+  TablePager,
+  usePagedRows,
+} from "@/components/table-area";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -148,9 +154,9 @@ function formatItemQuantity(item: DeliveryItem) {
 
 function DeliveryItemsTable({ items }: { items: DeliveryItem[] }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto rounded-md border">
+    <TableArea className="max-h-none min-h-0 flex-1 rounded-md border">
       <Table>
-        <TableHeader className="sticky top-0 z-10 bg-background shadow-sm">
+        <TableHeader>
           <TableRow>
             <TableHead>Product</TableHead>
             <TableHead className="text-right">Quantity</TableHead>
@@ -198,7 +204,7 @@ function DeliveryItemsTable({ items }: { items: DeliveryItem[] }) {
           )}
         </TableBody>
       </Table>
-    </div>
+    </TableArea>
   );
 }
 
@@ -300,8 +306,6 @@ export default function InventoryDeliveriesPage() {
   const [receiving, setReceiving] = useState(false);
   const [isDetailDialogOpen, setIsDetailDialogOpen] = useState(false);
   const [viewingDelivery, setViewingDelivery] = useState<InventoryDelivery | null>(null);
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
 
   useEffect(() => {
     fetchDeliveries();
@@ -403,15 +407,11 @@ export default function InventoryDeliveriesPage() {
     return matchesSearch && matchesStatus;
   });
 
-  const totalPages = Math.ceil(filteredDeliveries.length / itemsPerPage);
-  const paginatedDeliveries = filteredDeliveries.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery, statusFilter]);
+  const {
+    pageRows: paginatedDeliveries,
+    area,
+    pager,
+  } = usePagedRows(filteredDeliveries, 10, `${searchQuery}|${statusFilter}`);
 
   const getStatusBadge = (status: string) => {
     const variants: Record<string, "default" | "secondary" | "destructive"> = {
@@ -422,10 +422,10 @@ export default function InventoryDeliveriesPage() {
     return <Badge variant={variants[status] || "default"}>{status}</Badge>;
   };
 
-  if (loading) {
+  if (loading && deliveries.length === 0) {
     return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-muted-foreground">Loading...</div>
+      <div className="px-4 lg:px-6">
+        <TableLoading label="Loading deliveries..." />
       </div>
     );
   }
@@ -487,7 +487,7 @@ export default function InventoryDeliveriesPage() {
               </p>
             </div>
           </div>
-          <div className="max-h-[600px] overflow-auto">
+          <TableArea {...area} busy={loading}>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -608,63 +608,10 @@ export default function InventoryDeliveriesPage() {
                 )}
               </TableBody>
             </Table>
-          </div>
+          </TableArea>
+          <TablePager {...pager} />
         </CardContent>
       </Card>
-
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">
-            Showing {(currentPage - 1) * itemsPerPage + 1} to{" "}
-            {Math.min(currentPage * itemsPerPage, filteredDeliveries.length)} of{" "}
-            {filteredDeliveries.length} results
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage === 1}
-            >
-              Previous
-            </Button>
-            <div className="flex items-center gap-1">
-              {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
-                let pageNum;
-                if (totalPages <= 5) {
-                  pageNum = i + 1;
-                } else if (currentPage <= 3) {
-                  pageNum = i + 1;
-                } else if (currentPage >= totalPages - 2) {
-                  pageNum = totalPages - 4 + i;
-                } else {
-                  pageNum = currentPage - 2 + i;
-                }
-                return (
-                  <Button
-                    key={pageNum}
-                    variant={currentPage === pageNum ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setCurrentPage(pageNum)}
-                    className="w-8"
-                  >
-                    {pageNum}
-                  </Button>
-                );
-              })}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage === totalPages}
-            >
-              Next
-            </Button>
-          </div>
-        </div>
-      )}
 
       {/* Delivery Items Dialog */}
       <Dialog

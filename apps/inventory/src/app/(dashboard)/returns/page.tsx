@@ -22,6 +22,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  TableArea,
+  TableLoading,
+  TablePager,
+  usePagedRows,
+} from "@/components/table-area";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -167,8 +173,6 @@ export default function InventoryReturnsPage() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
 
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [showUnresolveDialog, setShowUnresolveDialog] = useState(false);
@@ -223,15 +227,12 @@ export default function InventoryReturnsPage() {
     return matchesSearch && matchesStatus;
   });
 
-  const totalPages = Math.ceil(filteredReturns.length / itemsPerPage);
-  const paginatedReturns = filteredReturns.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
+  const {
+    pageRows: paginatedReturns,
+    area,
+    pager,
+  } = usePagedRows(filteredReturns, 10, `${searchQuery}|${statusFilter}`);
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery, statusFilter]);
 
   function getStatusBadge(inventoryReturn: InventoryReturnRecord | string) {
     if (typeof inventoryReturn === "string") {
@@ -356,10 +357,10 @@ export default function InventoryReturnsPage() {
   const viewingCostDiff =
     Math.round((viewingReplacementTotal - viewingReturnedTotal) * 100) / 100;
 
-  if (loading) {
+  if (loading && returns.length === 0) {
     return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-muted-foreground">Loading...</div>
+      <div className="px-4 lg:px-6">
+        <TableLoading label="Loading returns..." />
       </div>
     );
   }
@@ -402,7 +403,7 @@ export default function InventoryReturnsPage() {
           </div>
         </CardHeader>
         <CardContent>
-          <div className="max-h-[600px] overflow-auto">
+          <TableArea {...area} busy={loading}>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -534,63 +535,10 @@ export default function InventoryReturnsPage() {
                 )}
               </TableBody>
             </Table>
-          </div>
+          </TableArea>
+          <TablePager {...pager} />
         </CardContent>
       </Card>
-
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">
-            Showing {(currentPage - 1) * itemsPerPage + 1} to{" "}
-            {Math.min(currentPage * itemsPerPage, filteredReturns.length)} of{" "}
-            {filteredReturns.length} results
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage === 1}
-            >
-              Previous
-            </Button>
-            <div className="flex items-center gap-1">
-              {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
-                let pageNum;
-                if (totalPages <= 5) {
-                  pageNum = i + 1;
-                } else if (currentPage <= 3) {
-                  pageNum = i + 1;
-                } else if (currentPage >= totalPages - 2) {
-                  pageNum = totalPages - 4 + i;
-                } else {
-                  pageNum = currentPage - 2 + i;
-                }
-                return (
-                  <Button
-                    key={pageNum}
-                    variant={currentPage === pageNum ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setCurrentPage(pageNum)}
-                    className="w-8"
-                  >
-                    {pageNum}
-                  </Button>
-                );
-              })}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage === totalPages}
-            >
-              Next
-            </Button>
-          </div>
-        </div>
-      )}
 
       {/* Return Detail Dialog */}
       <Dialog

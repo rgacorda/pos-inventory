@@ -2,7 +2,6 @@
 
 import { useState, type ReactNode } from "react";
 import { IconArrowDown, IconArrowUp } from "@tabler/icons-react";
-import { Button } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -11,6 +10,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  TableArea,
+  TablePager,
+  usePagedRows,
+} from "@/components/table-area";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 25;
@@ -40,7 +44,6 @@ export function ReportTable<Row>({
   const [sort, setSort] = useState<{ label: string; down: boolean } | null>(
     null,
   );
-  const [page, setPage] = useState(0);
 
   const sortBy = columns.find((column) => column.label === sort?.label)?.sort;
   const sorted = sortBy
@@ -57,8 +60,11 @@ export function ReportTable<Row>({
         return sort?.down ? -order : order;
       })
     : rows;
-  const lastPage = Math.max(0, Math.ceil(sorted.length / PAGE_SIZE) - 1);
-  const shown = Math.min(page, lastPage);
+  const { pageRows, area, pager } = usePagedRows(
+    sorted,
+    PAGE_SIZE,
+    `${sort?.label}|${sort?.down}`,
+  );
 
   if (rows.length === 0) {
     return (
@@ -67,55 +73,53 @@ export function ReportTable<Row>({
   }
 
   return (
-    <div className="space-y-3">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            {columns.map((column) => {
-              const sorting = sort?.label === column.label;
-              const Arrow = sort?.down ? IconArrowDown : IconArrowUp;
-              return (
-                <TableHead
-                  key={column.label}
-                  className={column.numeric ? "text-right" : undefined}
-                  aria-sort={
-                    sorting
-                      ? sort?.down
-                        ? "descending"
-                        : "ascending"
-                      : undefined
-                  }
-                >
-                  {column.sort ? (
-                    <button
-                      type="button"
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-sm hover:underline focus-visible:outline-2",
-                        column.numeric && "flex-row-reverse",
-                      )}
-                      onClick={() => {
-                        setPage(0);
-                        setSort({
-                          label: column.label,
-                          down: sorting ? !sort?.down : !!column.numeric,
-                        });
-                      }}
-                    >
-                      {column.label}
-                      {sorting ? <Arrow className="size-3.5" /> : null}
-                    </button>
-                  ) : (
-                    column.label
-                  )}
-                </TableHead>
-              );
-            })}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {sorted
-            .slice(shown * PAGE_SIZE, (shown + 1) * PAGE_SIZE)
-            .map((row) => (
+    <div>
+      <TableArea {...area}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              {columns.map((column) => {
+                const sorting = sort?.label === column.label;
+                const Arrow = sort?.down ? IconArrowDown : IconArrowUp;
+                return (
+                  <TableHead
+                    key={column.label}
+                    className={column.numeric ? "text-right" : undefined}
+                    aria-sort={
+                      sorting
+                        ? sort?.down
+                          ? "descending"
+                          : "ascending"
+                        : undefined
+                    }
+                  >
+                    {column.sort ? (
+                      <button
+                        type="button"
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-sm hover:underline focus-visible:outline-2",
+                          column.numeric && "flex-row-reverse",
+                        )}
+                        onClick={() => {
+                          setSort({
+                            label: column.label,
+                            down: sorting ? !sort?.down : !!column.numeric,
+                          });
+                        }}
+                      >
+                        {column.label}
+                        {sorting ? <Arrow className="size-3.5" /> : null}
+                      </button>
+                    ) : (
+                      column.label
+                    )}
+                  </TableHead>
+                );
+              })}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {pageRows.map((row) => (
               <TableRow key={rowKey(row)}>
                 {columns.map((column) => (
                   <TableCell
@@ -129,35 +133,10 @@ export function ReportTable<Row>({
                 ))}
               </TableRow>
             ))}
-        </TableBody>
-      </Table>
-      {lastPage > 0 ? (
-        <div className="flex items-center justify-between text-sm text-muted-foreground">
-          <span>
-            {shown * PAGE_SIZE + 1}–
-            {Math.min((shown + 1) * PAGE_SIZE, sorted.length)} of{" "}
-            {sorted.length}
-          </span>
-          <div className="flex gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={shown === 0}
-              onClick={() => setPage(shown - 1)}
-            >
-              Previous
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={shown === lastPage}
-              onClick={() => setPage(shown + 1)}
-            >
-              Next
-            </Button>
-          </div>
-        </div>
-      ) : null}
+          </TableBody>
+        </Table>
+      </TableArea>
+      <TablePager {...pager} />
     </div>
   );
 }

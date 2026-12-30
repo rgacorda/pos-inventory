@@ -21,6 +21,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  TableArea,
+  TableLoading,
+  TablePager,
+  usePagedRows,
+} from "@/components/table-area";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -106,8 +112,6 @@ export default function ExpensesPage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [savedReceiptUrl, setSavedReceiptUrl] = useState("");
   const [uploading, setUploading] = useState(false);
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
 
   // Redirect MANAGER users
   useEffect(() => {
@@ -303,15 +307,12 @@ export default function ExpensesPage() {
     return matchesSearch && matchesType;
   });
 
-  const totalPages = Math.ceil(filteredExpenses.length / itemsPerPage);
-  const paginatedExpenses = filteredExpenses.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
+  const {
+    pageRows: paginatedExpenses,
+    area,
+    pager,
+  } = usePagedRows(filteredExpenses, 10, `${searchQuery}|${typeFilter}`);
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery, typeFilter]);
 
   const getTypeColor = (type: string) => {
     const colors: Record<string, string> = {
@@ -332,10 +333,10 @@ export default function ExpensesPage() {
     );
   };
 
-  if (loading) {
+  if (loading && expenses.length === 0) {
     return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-muted-foreground">Loading...</div>
+      <div className="px-4 lg:px-6">
+        <TableLoading label="Loading expenses..." />
       </div>
     );
   }
@@ -397,7 +398,7 @@ export default function ExpensesPage() {
           </div>
         </CardHeader>
         <CardContent>
-          <div className="max-h-[600px] overflow-auto">
+          <TableArea {...area} busy={loading}>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -482,63 +483,10 @@ export default function ExpensesPage() {
                 )}
               </TableBody>
             </Table>
-          </div>
+          </TableArea>
+          <TablePager {...pager} />
         </CardContent>
       </Card>
-
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">
-            Showing {(currentPage - 1) * itemsPerPage + 1} to{" "}
-            {Math.min(currentPage * itemsPerPage, filteredExpenses.length)} of{" "}
-            {filteredExpenses.length} results
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage === 1}
-            >
-              Previous
-            </Button>
-            <div className="flex items-center gap-1">
-              {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
-                let pageNum;
-                if (totalPages <= 5) {
-                  pageNum = i + 1;
-                } else if (currentPage <= 3) {
-                  pageNum = i + 1;
-                } else if (currentPage >= totalPages - 2) {
-                  pageNum = totalPages - 4 + i;
-                } else {
-                  pageNum = currentPage - 2 + i;
-                }
-                return (
-                  <Button
-                    key={pageNum}
-                    variant={currentPage === pageNum ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setCurrentPage(pageNum)}
-                    className="w-8"
-                  >
-                    {pageNum}
-                  </Button>
-                );
-              })}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage === totalPages}
-            >
-              Next
-            </Button>
-          </div>
-        </div>
-      )}
 
       {/* Add Dialog */}
       <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>

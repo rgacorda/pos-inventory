@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { format } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -19,6 +19,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  TableArea,
+  TableLoading,
+  TablePager,
+  usePagedRows,
+} from "@/components/table-area";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -90,6 +96,8 @@ import {
   ERROR_MESSAGES 
 } from "@/lib/toast-utils";
 
+const PRODUCTS_PER_PAGE = 20;
+
 const PRODUCT_TABLE_COLUMNS: { id: string; label: string }[] = [
   { id: "name", label: "Product" },
   { id: "sku", label: "SKU" },
@@ -120,16 +128,13 @@ export default function ProductsPage() {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isCreateSupplierDialogOpen, setIsCreateSupplierDialogOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<any>(null);
-  const [currentPage, setCurrentPage] = useState(1);
   const [openCategoryCombobox, setOpenCategoryCombobox] = useState(false);
   const [openEditCategoryCombobox, setOpenEditCategoryCombobox] = useState(false);
-  const [lowStockPage, setLowStockPage] = useState(1);
   const [sortColumn, setSortColumn] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
   const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(
     new Set(DEFAULT_HIDDEN_PRODUCT_COLUMNS)
   );
-  const itemsPerPage = 20;
   const [formData, setFormData] = useState({
     sku: "",
     name: "",
@@ -467,21 +472,26 @@ export default function ProductsPage() {
     }
   };
 
+  // The list follows the search a moment later, so typing never waits for it.
+  const shownSearch = useDeferredValue(searchQuery);
+
   // Split search query into individual terms for multi-word search
-  const searchTerms = searchQuery.toLowerCase().trim().split(/\s+/).filter(term => term.length > 0);
-  const filteredProducts = products.filter((p) => {
-    if (searchQuery === "" || searchTerms.length === 0) return true;
-    
-    // Check if ALL search terms are present in any of the product fields
-    return searchTerms.every(term => 
-      p.name?.toLowerCase().includes(term) ||
-      p.sku?.toLowerCase().includes(term) ||
-      p.category?.toLowerCase().includes(term) ||
-      p.description?.toLowerCase().includes(term) ||
-      p.barcode?.toLowerCase().includes(term) ||
-      p.supplier?.name?.toLowerCase().includes(term)
-    );
-  });
+  const filteredProducts = useMemo(() => {
+    const searchTerms = shownSearch.toLowerCase().trim().split(/\s+/).filter(term => term.length > 0);
+    return products.filter((p) => {
+      if (searchTerms.length === 0) return true;
+
+      // Check if ALL search terms are present in any of the product fields
+      return searchTerms.every(term =>
+        p.name?.toLowerCase().includes(term) ||
+        p.sku?.toLowerCase().includes(term) ||
+        p.category?.toLowerCase().includes(term) ||
+        p.description?.toLowerCase().includes(term) ||
+        p.barcode?.toLowerCase().includes(term) ||
+        p.supplier?.name?.toLowerCase().includes(term)
+      );
+    });
+  }, [products, shownSearch]);
 
   // Handle sorting
   const handleSort = (column: string) => {
@@ -495,60 +505,60 @@ export default function ProductsPage() {
     }
   };
 
-  // Sort filtered products
-  const sortedProducts = sortColumn
-    ? [...filteredProducts].sort((a, b) => {
-        let aValue = a[sortColumn];
-        let bValue = b[sortColumn];
+  const sortedProducts = useMemo(() => {
+    if (!sortColumn) return filteredProducts;
+    return [...filteredProducts].sort((a, b) => {
+      let aValue = a[sortColumn];
+      let bValue = b[sortColumn];
 
-        // Handle special cases
-        if (sortColumn === 'profit') {
-          aValue = (Number(a.price) || 0) - (Number(a.cost) || 0);
-          bValue = (Number(b.price) || 0) - (Number(b.cost) || 0);
-        }
+      // Handle special cases
+      if (sortColumn === 'profit') {
+        aValue = (Number(a.price) || 0) - (Number(a.cost) || 0);
+        bValue = (Number(b.price) || 0) - (Number(b.cost) || 0);
+      }
 
-        if (sortColumn === 'supplier') {
-          aValue = a.supplier?.name || '';
-          bValue = b.supplier?.name || '';
-        }
+      if (sortColumn === 'supplier') {
+        aValue = a.supplier?.name || '';
+        bValue = b.supplier?.name || '';
+      }
 
-        if (sortColumn === 'stockQuantity') {
-          aValue = isUnlimitedStock(a) ? Number.POSITIVE_INFINITY : Number(a.stockQuantity) || 0;
-          bValue = isUnlimitedStock(b) ? Number.POSITIVE_INFINITY : Number(b.stockQuantity) || 0;
-        }
+      if (sortColumn === 'stockQuantity') {
+        aValue = isUnlimitedStock(a) ? Number.POSITIVE_INFINITY : Number(a.stockQuantity) || 0;
+        bValue = isUnlimitedStock(b) ? Number.POSITIVE_INFINITY : Number(b.stockQuantity) || 0;
+      }
 
-        if (sortColumn === 'packsAvailable') {
-          aValue = !a.packQuantity
-            ? -1
-            : isUnlimitedStock(a)
-              ? Number.POSITIVE_INFINITY
-              : Math.floor((Number(a.stockQuantity) || 0) / Number(a.packQuantity));
-          bValue = !b.packQuantity
-            ? -1
-            : isUnlimitedStock(b)
-              ? Number.POSITIVE_INFINITY
-              : Math.floor((Number(b.stockQuantity) || 0) / Number(b.packQuantity));
-        }
+      if (sortColumn === 'packsAvailable') {
+        aValue = !a.packQuantity
+          ? -1
+          : isUnlimitedStock(a)
+            ? Number.POSITIVE_INFINITY
+            : Math.floor((Number(a.stockQuantity) || 0) / Number(a.packQuantity));
+        bValue = !b.packQuantity
+          ? -1
+          : isUnlimitedStock(b)
+            ? Number.POSITIVE_INFINITY
+            : Math.floor((Number(b.stockQuantity) || 0) / Number(b.packQuantity));
+      }
 
-        // Handle null/undefined
-        if (aValue == null) aValue = '';
-        if (bValue == null) bValue = '';
+      // Handle null/undefined
+      if (aValue == null) aValue = '';
+      if (bValue == null) bValue = '';
 
-        // Convert to numbers if numeric
-        if (typeof aValue === 'number' || !isNaN(Number(aValue))) {
-          aValue = Number(aValue);
-          bValue = Number(bValue);
-        } else {
-          // Convert to lowercase for string comparison
-          aValue = String(aValue).toLowerCase();
-          bValue = String(bValue).toLowerCase();
-        }
+      // Convert to numbers if numeric
+      if (typeof aValue === 'number' || !isNaN(Number(aValue))) {
+        aValue = Number(aValue);
+        bValue = Number(bValue);
+      } else {
+        // Convert to lowercase for string comparison
+        aValue = String(aValue).toLowerCase();
+        bValue = String(bValue).toLowerCase();
+      }
 
-        if (aValue < bValue) return sortDirection === 'asc' ? -1 : 1;
-        if (aValue > bValue) return sortDirection === 'asc' ? 1 : -1;
-        return 0;
-      })
-    : filteredProducts;
+      if (aValue < bValue) return sortDirection === 'asc' ? -1 : 1;
+      if (aValue > bValue) return sortDirection === 'asc' ? 1 : -1;
+      return 0;
+    });
+  }, [filteredProducts, sortColumn, sortDirection]);
 
   // Render sort icon
   const SortIcon = ({ column }: { column: string }) => {
@@ -567,23 +577,12 @@ export default function ProductsPage() {
     (p) => !isUnlimitedStock(p) && p.stockQuantity <= (p.lowStockThreshold ?? 10)
   );
 
-  const totalPages = Math.ceil(sortedProducts.length / itemsPerPage);
-  const paginatedProducts = sortedProducts.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
+  const productPages = usePagedRows(
+    sortedProducts,
+    PRODUCTS_PER_PAGE,
+    `${shownSearch}|${sortColumn}|${sortDirection}`,
   );
-
-  // Low stock pagination
-  const lowStockTotalPages = Math.ceil(lowStockProducts.length / itemsPerPage);
-  const paginatedLowStockProducts = lowStockProducts.slice(
-    (lowStockPage - 1) * itemsPerPage,
-    lowStockPage * itemsPerPage,
-  );
-
-  // Reset to page 1 when search changes
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery]);
+  const lowStockPages = usePagedRows(lowStockProducts, PRODUCTS_PER_PAGE);
 
   // Get unique categories from products
   const uniqueCategories = Array.from(
@@ -643,11 +642,9 @@ export default function ProductsPage() {
           </div>
         </CardHeader>
         <CardContent>
-          <div className="max-h-[600px] overflow-auto">
+          <TableArea {...productPages.area}>
             {loading ? (
-              <div className="flex items-center justify-center py-12">
-                <div className="text-muted-foreground">Loading products...</div>
-              </div>
+              <TableLoading label="Loading products..." />
             ) : filteredProducts.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12">
                 <Package className="h-12 w-12 text-muted-foreground mb-4" />
@@ -804,7 +801,7 @@ export default function ProductsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {paginatedProducts.map((product) => {
+                  {productPages.pageRows.map((product) => {
                     const cost = Number(product.cost) || 0;
                     const sellingPrice = Number(product.price) || 0;
                     const profit = sellingPrice - cost;
@@ -973,64 +970,8 @@ export default function ProductsPage() {
                 </TableBody>
               </Table>
             )}
-          </div>
-          {/* Pagination */}
-          {!loading && totalPages > 1 && (
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-4">
-              <p className="text-sm text-muted-foreground">
-                Showing {(currentPage - 1) * itemsPerPage + 1} to{" "}
-                {Math.min(currentPage * itemsPerPage, sortedProducts.length)}{" "}
-                of {sortedProducts.length} results
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  disabled={currentPage === 1}
-                >
-                  Previous
-                </Button>
-                <div className="flex items-center gap-1">
-                  {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
-                    let pageNum;
-                    if (totalPages <= 5) {
-                      pageNum = i + 1;
-                    } else if (currentPage <= 3) {
-                      pageNum = i + 1;
-                    } else if (currentPage >= totalPages - 2) {
-                      pageNum = totalPages - 4 + i;
-                    } else {
-                      pageNum = currentPage - 2 + i;
-                    }
-                    return (
-                      <Button
-                        key={pageNum}
-                        variant={
-                          currentPage === pageNum ? "default" : "outline"
-                        }
-                        size="sm"
-                        onClick={() => setCurrentPage(pageNum)}
-                        className="w-8"
-                      >
-                        {pageNum}
-                      </Button>
-                    );
-                  })}
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    setCurrentPage((p) => Math.min(totalPages, p + 1))
-                  }
-                  disabled={currentPage === totalPages}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          )}
+          </TableArea>
+          <TablePager {...productPages.pager} noun="products" />
         </CardContent>
       </Card>
 
@@ -1049,7 +990,10 @@ export default function ProductsPage() {
             </div>
           </CardHeader>
           <CardContent>
-            <div className="overflow-auto">
+            <TableArea
+              {...lowStockPages.area}
+              className="[&_[data-slot=table-header]]:bg-amber-50"
+            >
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -1063,7 +1007,7 @@ export default function ProductsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {paginatedLowStockProducts.map((product) => (
+                  {lowStockPages.pageRows.map((product) => (
                     <TableRow key={product.id}>
                       <TableCell className="font-medium">
                         {product.name}
@@ -1101,64 +1045,8 @@ export default function ProductsPage() {
                   ))}
                 </TableBody>
               </Table>
-            </div>
-            {/* Low Stock Pagination */}
-            {lowStockTotalPages > 1 && (
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-4">
-                <p className="text-sm text-muted-foreground">
-                  Showing {(lowStockPage - 1) * itemsPerPage + 1} to{" "}
-                  {Math.min(lowStockPage * itemsPerPage, lowStockProducts.length)}{" "}
-                  of {lowStockProducts.length} low stock items
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setLowStockPage((p) => Math.max(1, p - 1))}
-                    disabled={lowStockPage === 1}
-                  >
-                    Previous
-                  </Button>
-                  <div className="flex items-center gap-1">
-                    {Array.from({ length: Math.min(lowStockTotalPages, 5) }, (_, i) => {
-                      let pageNum;
-                      if (lowStockTotalPages <= 5) {
-                        pageNum = i + 1;
-                      } else if (lowStockPage <= 3) {
-                        pageNum = i + 1;
-                      } else if (lowStockPage >= lowStockTotalPages - 2) {
-                        pageNum = lowStockTotalPages - 4 + i;
-                      } else {
-                        pageNum = lowStockPage - 2 + i;
-                      }
-                      return (
-                        <Button
-                          key={pageNum}
-                          variant={
-                            lowStockPage === pageNum ? "default" : "outline"
-                          }
-                          size="sm"
-                          onClick={() => setLowStockPage(pageNum)}
-                          className="w-8"
-                        >
-                          {pageNum}
-                        </Button>
-                      );
-                    })}
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      setLowStockPage((p) => Math.min(lowStockTotalPages, p + 1))
-                    }
-                    disabled={lowStockPage === lowStockTotalPages}
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
-            )}
+            </TableArea>
+            <TablePager {...lowStockPages.pager} noun="low stock items" />
           </CardContent>
         </Card>
       )}

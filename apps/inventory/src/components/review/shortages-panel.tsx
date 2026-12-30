@@ -47,6 +47,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  TableArea,
+  TablePager,
+} from "@/components/table-area";
 import { Textarea } from "@/components/ui/textarea";
 import {
   ERROR_MESSAGES,
@@ -102,6 +106,8 @@ export function ShortagesPanel({
   const [search, setSearch] = useState("");
   const [range, setRange] = useState<DateRange | undefined>();
   const [page, setPage] = useState(1);
+  /** The page the rows on screen belong to, while the next one loads. */
+  const [shownPage, setShownPage] = useState(1);
   const [selected, setSelected] = useState<InventoryShortage | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -139,6 +145,7 @@ export function ShortagesPanel({
         return;
       }
       setResult(next);
+      setShownPage(page);
     } catch (error) {
       if (seq !== requestSeq.current) return;
       showErrorFromException(error, ERROR_MESSAGES.LOAD_FAILED("shortages"));
@@ -311,108 +318,92 @@ export function ShortagesPanel({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Product</TableHead>
-                <TableHead>Sale</TableHead>
-                <TableHead>Location</TableHead>
-                <TableHead>Cashier</TableHead>
-                <TableHead className="text-right">Sold</TableHead>
-                <TableHead className="text-right">Stock before</TableHead>
-                <TableHead className="text-right">Deducted</TableHead>
-                <TableHead className="text-right">Short</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell>
-                    <div className="font-medium">{row.productName}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {[row.sku, row.barcode].filter(Boolean).join(" · ")}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Link
-                      href={`/orders?order=${row.orderId}`}
-                      className="underline underline-offset-4"
-                    >
-                      {row.orderNumber}
-                    </Link>
-                    <div className="text-xs text-muted-foreground">
-                      {dateTime(row.soldAt)}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    {[row.location, row.terminalName]
-                      .filter(Boolean)
-                      .join(" · ") || "—"}
-                  </TableCell>
-                  <TableCell>{row.cashierName || "—"}</TableCell>
-                  <TableCell className="text-right">{row.quantitySold}</TableCell>
-                  <TableCell className="text-right">{row.stockBefore}</TableCell>
-                  <TableCell className="text-right">
-                    {row.quantityDeducted}
-                  </TableCell>
-                  <TableCell className="text-right font-semibold text-red-600">
-                    {row.shortageQuantity}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={STATUS[row.status].variant}>
-                      {STATUS[row.status].label}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => openDetails(row)}
-                    >
-                      Review
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {rows.length === 0 ? (
+          <TableArea page={shownPage} pageCount={lastPage} busy={loading}>
+            <Table>
+              <TableHeader>
                 <TableRow>
-                  <TableCell
-                    colSpan={10}
-                    className="py-8 text-center text-muted-foreground"
-                  >
-                    {loading ? "Loading shortages…" : "No shortages found."}
-                  </TableCell>
+                  <TableHead>Product</TableHead>
+                  <TableHead>Sale</TableHead>
+                  <TableHead>Location</TableHead>
+                  <TableHead>Cashier</TableHead>
+                  <TableHead className="text-right">Sold</TableHead>
+                  <TableHead className="text-right">Stock before</TableHead>
+                  <TableHead className="text-right">Deducted</TableHead>
+                  <TableHead className="text-right">Short</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead />
                 </TableRow>
-              ) : null}
-            </TableBody>
-          </Table>
-          {lastPage > 1 ? (
-            <div className="flex items-center justify-between pt-3">
-              <p className="text-sm text-muted-foreground">
-                Page {page} of {lastPage}
-              </p>
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1}
-                  onClick={() => setPage(page - 1)}
-                >
-                  Previous
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= lastPage}
-                  onClick={() => setPage(page + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          ) : null}
+              </TableHeader>
+              <TableBody>
+                {rows.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell>
+                      <div className="font-medium">{row.productName}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {[row.sku, row.barcode].filter(Boolean).join(" · ")}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Link
+                        href={`/orders?order=${row.orderId}`}
+                        className="underline underline-offset-4"
+                      >
+                        {row.orderNumber}
+                      </Link>
+                      <div className="text-xs text-muted-foreground">
+                        {dateTime(row.soldAt)}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      {[row.location, row.terminalName]
+                        .filter(Boolean)
+                        .join(" · ") || "—"}
+                    </TableCell>
+                    <TableCell>{row.cashierName || "—"}</TableCell>
+                    <TableCell className="text-right">{row.quantitySold}</TableCell>
+                    <TableCell className="text-right">{row.stockBefore}</TableCell>
+                    <TableCell className="text-right">
+                      {row.quantityDeducted}
+                    </TableCell>
+                    <TableCell className="text-right font-semibold text-red-600">
+                      {row.shortageQuantity}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={STATUS[row.status].variant}>
+                        {STATUS[row.status].label}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => openDetails(row)}
+                      >
+                        Review
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {rows.length === 0 ? (
+                  <TableRow>
+                    <TableCell
+                      colSpan={10}
+                      className="py-8 text-center text-muted-foreground"
+                    >
+                      {loading ? "Loading shortages…" : "No shortages found."}
+                    </TableCell>
+                  </TableRow>
+                ) : null}
+              </TableBody>
+            </Table>
+          </TableArea>
+          <TablePager
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={total}
+            onPageChange={setPage}
+            noun="records"
+          />
         </CardContent>
       </Card>
 

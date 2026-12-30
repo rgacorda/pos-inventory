@@ -21,6 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { TableArea, TableLoading } from "@/components/table-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { showErrorFromException, showSuccessToast } from "@/lib/toast-utils";
 
@@ -168,11 +169,7 @@ export function EditsPanel() {
   }
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-muted-foreground">Loading...</div>
-      </div>
-    );
+    return <TableLoading label="Loading edits..." />;
   }
 
   return (
@@ -301,7 +298,7 @@ function EditTable({
   }>;
 }) {
   return (
-    <div className="max-h-[70vh] overflow-auto rounded-md border">
+    <TableArea className="rounded-md border">
       <Table>
         <TableHeader>
           <TableRow>
@@ -351,6 +348,6 @@ function EditTable({
           )}
         </TableBody>
       </Table>
-    </div>
+    </TableArea>
   );
 }

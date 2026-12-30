@@ -21,6 +21,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  TableArea,
+  TableLoading,
+  TablePager,
+} from "@/components/table-area";
+import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -1083,8 +1088,8 @@ export default function VarianceInventoryPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-muted-foreground">Loading...</div>
+      <div className="px-4 lg:px-6">
+        <TableLoading label="Loading stock counts..." />
       </div>
     );
   }
@@ -1368,7 +1373,12 @@ export default function VarianceInventoryPage() {
             )}
           </div>
 
-          <div className="hidden overflow-auto md:block">
+          <TableArea
+            page={page}
+            pageCount={totalPages}
+            resetKey={`${searchQuery}|${filter}|${sortColumn}|${sortDirection}`}
+            className="hidden md:block"
+          >
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1454,36 +1464,15 @@ export default function VarianceInventoryPage() {
                 )}
               </TableBody>
             </Table>
-          </div>
+          </TableArea>
 
-          {sortedRows.length > itemsPerPage && (
-            <div className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-sm text-muted-foreground">
-                {sortedRows.length} products
-              </p>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((value) => Math.max(1, value - 1))}
-                  disabled={page === 1}
-                >
-                  Previous
-                </Button>
-                <span className="text-sm text-muted-foreground">
-                  {page} / {totalPages}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((value) => Math.min(totalPages, value + 1))}
-                  disabled={page === totalPages}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          )}
+          <TablePager
+            page={page}
+            pageSize={itemsPerPage}
+            total={sortedRows.length}
+            onPageChange={setCurrentPage}
+            noun="products"
+          />
         </CardContent>
       </Card>
 
@@ -1592,7 +1581,7 @@ export default function VarianceInventoryPage() {
                   value={summarySearch}
                   onChange={(event) => setSummarySearch(event.target.value)}
                 />
-                <div className="max-h-[50vh] overflow-auto rounded-md border">
+                <TableArea className="max-h-[50vh] rounded-md border">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1635,7 +1624,7 @@ export default function VarianceInventoryPage() {
                       )}
                     </TableBody>
                   </Table>
-                </div>
+                </TableArea>
               </div>
             );
           })()}
