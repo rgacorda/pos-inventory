@@ -14,6 +14,7 @@ import {
   formatPricing,
   FormatPricing,
   grossMargin,
+  isBundleFormat,
   MarginThresholds,
   PriceFormat,
   pricingUnitCost,
@@ -78,6 +79,7 @@ export class PricingService {
         'product.packPrice',
         'product.halfPackQuantity',
         'product.halfPackPrice',
+        'product.bundles',
         'product.bulkPricing',
         'supplier.id',
         'supplier.name',
@@ -317,7 +319,9 @@ export class PricingService {
     const current = formatPricing(product, format);
     if (!current) {
       throw new BadRequestException(
-        `${product.name} is not sold by the ${formatLabel(format)}`,
+        isBundleFormat(format)
+          ? `${product.name} is no longer sold ${formatLabel(format)}`
+          : `${product.name} is not sold by the ${formatLabel(format)}`,
       );
     }
     if (current.price !== expected) {
@@ -381,7 +385,9 @@ export class PricingService {
     if (filters.method) {
       query.andWhere('change.method = :method', { method: filters.method });
     }
-    if (filters.format) {
+    if (filters.format === 'BUNDLE') {
+      query.andWhere(`change.format LIKE 'BY%'`);
+    } else if (filters.format) {
       query.andWhere('change.format = :format', { format: filters.format });
     }
     if (filters.startDate) {

@@ -10,6 +10,7 @@ import {
   categoryKey,
   formatPricing,
   PriceFormat,
+  priceFormatGroup,
   ProductSales,
 } from '@pos/shared-utils';
 import { EntityManager, Repository } from 'typeorm';
@@ -155,7 +156,7 @@ export class BulkPricingService {
     }
     for (const price of item.prices) {
       const current = formatPricing(product, price.format);
-      if (!current || !dto.formats.includes(price.format)) {
+      if (!current || !dto.formats.includes(priceFormatGroup(price.format))) {
         return 'selling format changed';
       }
       if (current.price !== price.expectedPrice) return 'price changed';
@@ -185,6 +186,7 @@ export class BulkPricingService {
            "halfPackPrice" = c."halfPackPrice",
            "halfPackMarkupPercentage" = c."halfPackMarkupPercentage",
            "halfPackMarkupFixed" = c."halfPackMarkupFixed",
+           "bundles" = c."bundles",
            -- Not now(): that is when the transaction began, and a register
            -- may have downloaded the catalog since then.
            "updatedAt" = clock_timestamp()
@@ -192,7 +194,8 @@ export class BulkPricingService {
          "id" uuid,
          "price" numeric, "markupPercentage" numeric, "markupFixed" numeric,
          "packPrice" numeric, "packMarkupPercentage" numeric, "packMarkupFixed" numeric,
-         "halfPackPrice" numeric, "halfPackMarkupPercentage" numeric, "halfPackMarkupFixed" numeric
+         "halfPackPrice" numeric, "halfPackMarkupPercentage" numeric, "halfPackMarkupFixed" numeric,
+         "bundles" jsonb
        )
        WHERE p."id" = c."id"`,
       [
@@ -208,6 +211,7 @@ export class BulkPricingService {
             halfPackPrice: product.halfPackPrice,
             halfPackMarkupPercentage: product.halfPackMarkupPercentage,
             halfPackMarkupFixed: product.halfPackMarkupFixed,
+            bundles: product.bundles,
           })),
         ),
       ],

@@ -1,4 +1,4 @@
-import type { AdjustmentType, PriceFormat } from '@pos/shared-utils';
+import type { AdjustmentType, PriceFormatGroup } from '@pos/shared-utils';
 import {
   Column,
   CreateDateColumn,
@@ -35,7 +35,7 @@ export class PriceAdjustmentEntity {
   value: number;
 
   @Column({ type: 'jsonb' })
-  formats: PriceFormat[];
+  formats: PriceFormatGroup[];
 
   @Column({ type: 'int' })
   productCount: number;

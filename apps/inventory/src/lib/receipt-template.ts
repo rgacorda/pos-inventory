@@ -1,17 +1,18 @@
-import { calculateTotalSoldItemCount, formatCurrency, formatDateTime } from "@pos/shared-utils";
+import {
+  calculateTotalSoldItemCount,
+  formatCurrency,
+  formatDateTime,
+  type SoldItemCountInput,
+} from "@pos/shared-utils";
 import { renderBarcodeSvg } from "@/lib/code128";
 
 export type ReceiptPaperSize = "58mm" | "80mm";
 
-export interface ReceiptItem {
+export interface ReceiptItem extends SoldItemCountInput {
   name: string;
   quantity: number;
   unitPrice: number;
   total: number;
-  packPrice?: number;
-  packQuantity?: number;
-  halfPackPrice?: number;
-  halfPackQuantity?: number;
 }
 
 export interface ReceiptOrganization {

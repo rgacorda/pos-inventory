@@ -43,7 +43,7 @@ import { useCart, OrderItem } from "@/contexts/cart-context";
 import { useRouter } from "next/navigation";
 import { v4 as uuidv4 } from "uuid";
 import { OrderStatus, PaymentMethod, PaymentStatus, ProductStatus, type ExchangeOrderDto } from "@pos/shared-types";
-import { settleAmountDue, calculateEffectivePrice, calculatePriceBreakdown, calculateTotalSoldItemCount, formatPriceBreakdownLabel, formatStockQuantity, hasAvailableStock, pieceSurcharge, stockSortValue, withPieceSurcharge } from "@pos/shared-utils";
+import { settleAmountDue, calculateEffectivePrice, calculatePriceBreakdown, calculateTotalSoldItemCount, formatPriceBreakdownLabel, formatStockQuantity, hasAvailableStock, pieceSurcharge, soldBundles, stockSortValue, withPieceSurcharge } from "@pos/shared-utils";
 import { Receipt } from "@/components/receipt";
 import { ProductSearchDialog } from "@/components/product-search-dialog";
 import { useArrowSelection } from "@/hooks/use-arrow-selection";
@@ -447,12 +447,14 @@ export default function Page() {
         item.product.id === productToAdd.id &&
         item.product.price === productWithPrice.price &&
         item.product.packPrice === productWithPrice.packPrice &&
-        item.product.halfPackPrice === productWithPrice.halfPackPrice,
+        item.product.halfPackPrice === productWithPrice.halfPackPrice &&
+        JSON.stringify(soldBundles(item.product.bundles)) ===
+          JSON.stringify(soldBundles(productWithPrice.bundles)),
     );
     if (existingItem) {
       setOrderItems(
         orderItems.map((item) =>
-          item.product.id === productToAdd.id
+          item === existingItem
             ? { ...item, quantity: item.quantity + qty }
             : item,
         ),
@@ -534,6 +536,7 @@ export default function Page() {
       packQuantity: sellByPack ? refProduct?.packQuantity : undefined,
       halfPackPrice: sellByPack ? refProduct?.halfPackPrice : undefined,
       halfPackQuantity: sellByPack ? refProduct?.halfPackQuantity : undefined,
+      bundles: sellByPack ? refProduct?.bundles : undefined,
       status: ProductStatus.ACTIVE,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -789,6 +792,7 @@ export default function Page() {
       item.product.packQuantity,
       item.product.halfPackPrice,
       item.product.halfPackQuantity,
+      item.product.bundles,
     );
     const subtotal = breakdown.total;
     const unitPrice = calculateEffectivePrice(
@@ -798,6 +802,7 @@ export default function Page() {
       item.product.packQuantity,
       item.product.halfPackPrice,
       item.product.halfPackQuantity,
+      item.product.bundles,
     );
     const tax = subtotal * (item.product.taxRate || 0);
     return { subtotal, unitPrice, breakdown, tax };
@@ -1024,6 +1029,8 @@ export default function Page() {
           packQuantity: item.product.packQuantity,
           halfPackPrice: item.product.halfPackPrice,
           halfPackQuantity: item.product.halfPackQuantity,
+          bundles: item.product.bundles,
+          piecePrice: item.product.price,
         };
       });
 
@@ -1121,6 +1128,8 @@ export default function Page() {
           packQuantity: item.packQuantity,
           halfPackPrice: item.halfPackPrice,
           halfPackQuantity: item.halfPackQuantity,
+          bundles: item.bundles,
+          piecePrice: item.piecePrice,
         })),
         subtotal,
         taxAmount: tax,
@@ -1294,7 +1303,7 @@ export default function Page() {
                             <div className="font-semibold">
                               ₱{unitPrice.toFixed(2)}
                             </div>
-                            {breakdownLabel && (breakdown.packs > 0 || breakdown.halfPacks > 0) && (
+                            {breakdownLabel && (
                               <div className="text-xs text-green-600 font-medium">
                                 {breakdownLabel}
                               </div>
@@ -1437,6 +1446,8 @@ export default function Page() {
                             packQuantity: item.product.packQuantity,
                             halfPackPrice: item.product.halfPackPrice,
                             halfPackQuantity: item.product.halfPackQuantity,
+                            bundles: item.product.bundles,
+                            piecePrice: item.product.price,
                           })),
                         )
                       : "•••"}
@@ -1694,7 +1705,7 @@ export default function Page() {
           <DialogHeader className="flex-shrink-0 pr-6">
             <DialogTitle>Add Product</DialogTitle>
             <DialogDescription>
-              Count packs, half packs, or pieces. Scan the next item to add this one and continue.
+              Count packs, half packs, bundles, or pieces. Scan the next item to add this one and continue.
             </DialogDescription>
           </DialogHeader>
           {productToAdd && (() => {
@@ -1761,6 +1772,7 @@ export default function Page() {
                 packQuantity={priced.packQuantity}
                 halfPackPrice={priced.halfPackPrice}
                 halfPackQuantity={priced.halfPackQuantity}
+                bundles={priced.bundles}
               />
 
               <p className="text-xs text-gray-500">
@@ -1875,6 +1887,11 @@ export default function Page() {
                             ₱{product.halfPackPrice.toFixed(2)}/{product.halfPackQuantity}pc
                           </div>
                         )}
+                        {soldBundles(product.bundles).map((bundle) => (
+                          <div key={bundle.quantity} className="text-xs text-violet-600">
+                            ₱{bundle.price.toFixed(2)}/{bundle.quantity}pc
+                          </div>
+                        ))}
                       </div>
                     </TableCell>
                     {showItemCounts && (
@@ -2520,6 +2537,7 @@ export default function Page() {
                   packQuantity={sellByPack ? manualItemRefProduct?.packQuantity : undefined}
                   halfPackPrice={sellByPack ? manualItemRefProduct?.halfPackPrice : undefined}
                   halfPackQuantity={sellByPack ? manualItemRefProduct?.halfPackQuantity : undefined}
+                  bundles={sellByPack ? manualItemRefProduct?.bundles : undefined}
                 />
               );
             })()}

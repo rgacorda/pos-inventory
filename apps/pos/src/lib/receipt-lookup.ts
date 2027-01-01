@@ -1,4 +1,4 @@
-import { OrderStatus } from "@pos/shared-types";
+import { OrderStatus, type ProductBundle } from "@pos/shared-types";
 import { apiClient } from "@/lib/api-client";
 import { dbHelpers, LocalOrder, LocalPayment } from "@/lib/db";
 
@@ -120,6 +120,8 @@ function mapServerOrder(remote: {
       halfPackPrice: item.halfPackPrice != null ? asNumber(item.halfPackPrice) : undefined,
       halfPackQuantity:
         item.halfPackQuantity != null ? asNumber(item.halfPackQuantity) : undefined,
+      bundles: item.bundles as ProductBundle[] | undefined,
+      piecePrice: item.piecePrice != null ? asNumber(item.piecePrice) : undefined,
     })),
     syncStatus: "synced",
     localCreatedAt: createdAt,

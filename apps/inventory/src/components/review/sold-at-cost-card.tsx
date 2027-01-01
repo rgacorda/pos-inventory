@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { PRICE_FORMAT_LABELS, productPricing } from "@pos/shared-utils";
+import { priceFormatLabel, productPricing } from "@pos/shared-utils";
 import type { CatalogProductPrice } from "@/components/below-cost-lines";
 import { OrderDetailsDialog } from "@/components/order-details";
 import { ProductEditDialog } from "@/components/product-edit-dialog";
@@ -67,7 +67,7 @@ function PriceNow({
     <div key={format}>
       <div>{peso(price)}</div>
       <div className="text-xs font-medium text-red-600">
-        {PRICE_FORMAT_LABELS[format]} still {profit === 0 ? "at" : "below"} cost
+        {priceFormatLabel(format)} still {profit === 0 ? "at" : "below"} cost
       </div>
     </div>
   ));

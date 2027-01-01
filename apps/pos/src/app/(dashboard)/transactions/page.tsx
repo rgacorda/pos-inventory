@@ -9,11 +9,11 @@ import {
   useProducts,
 } from "@/hooks/useDatabase";
 import {
-  calculatePriceBreakdown,
   calculateTotalSoldItemCount,
   formatCurrency,
   formatDateTime,
-  formatPriceBreakdownLabel,
+  type SoldItemCountInput,
+  soldPacksLabel,
 } from "@pos/shared-utils";
 import { LocalOrder, LocalPayment, LocalProduct, dbHelpers } from "@/lib/db";
 import { serverSaleState, type ServerSaleState } from "@/lib/receipt-lookup";
@@ -88,13 +88,7 @@ function getOrderPaymentMethods(
 }
 
 function packFieldsForItem(
-  item: {
-    productId?: string;
-    packPrice?: number | null;
-    packQuantity?: number | null;
-    halfPackPrice?: number | null;
-    halfPackQuantity?: number | null;
-  },
+  item: SoldItemCountInput & { productId?: string },
   productsById?: Map<string, LocalProduct>,
 ) {
   const product = item.productId ? productsById?.get(item.productId) : undefined;
@@ -103,39 +97,19 @@ function packFieldsForItem(
     packQuantity: item.packQuantity ?? product?.packQuantity,
     halfPackPrice: item.halfPackPrice ?? product?.halfPackPrice,
     halfPackQuantity: item.halfPackQuantity ?? product?.halfPackQuantity,
+    bundles: item.bundles,
+    piecePrice: item.piecePrice,
   };
 }
 
 function quantityBreakdownLabel(
-  item: {
-    quantity?: number;
-    productId?: string;
-    packPrice?: number | null;
-    packQuantity?: number | null;
-    halfPackPrice?: number | null;
-    halfPackQuantity?: number | null;
-  },
+  item: SoldItemCountInput & { productId?: string },
   productsById?: Map<string, LocalProduct>,
 ) {
-  const fields = packFieldsForItem(item, productsById);
-  const packPrice = Number(fields.packPrice) || 0;
-  const packQuantity = Number(fields.packQuantity) || 0;
-  const halfPackPrice = Number(fields.halfPackPrice) || 0;
-  const halfPackQuantity = Number(fields.halfPackQuantity) || 0;
-  const hasPack = packPrice > 0 && packQuantity > 0;
-  const hasHalf = halfPackPrice > 0 && halfPackQuantity > 0;
-  if (!hasPack && !hasHalf) return "";
-
-  return formatPriceBreakdownLabel(
-    calculatePriceBreakdown(
-      Number(item.quantity) || 0,
-      0,
-      hasPack ? packPrice : undefined,
-      hasPack ? packQuantity : undefined,
-      hasHalf ? halfPackPrice : undefined,
-      hasHalf ? halfPackQuantity : undefined,
-    ),
-  );
+  return soldPacksLabel({
+    quantity: item.quantity,
+    ...packFieldsForItem(item, productsById),
+  });
 }
 
 function getItemsBought(

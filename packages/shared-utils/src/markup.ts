@@ -1,5 +1,13 @@
+import { ProductBundle } from "@pos/shared-types";
+import {
+  bundleLabel,
+  MAX_BUNDLE_QUANTITY,
+  MAX_BUNDLES,
+  soldBundles,
+} from "./pricing";
+
 /**
- * Selling prices for a unit, a pack, and a half-pack.
+ * Selling prices for a unit, a pack, a half-pack, and other bundle sizes.
  *
  * price = round(round(unit cost) × quantity + percent + fixed amount)
  *
@@ -10,6 +18,24 @@
  */
 
 export type PriceTierKey = "unit" | "pack" | "halfPack";
+
+/** One extra size on a form, as typed. */
+export interface BundleFields {
+  quantity: string;
+  markupPercentage: string;
+  markupFixed: string;
+  price: string;
+  /** Same meaning as PriceManual. */
+  manual: boolean;
+}
+
+export const EMPTY_BUNDLE: BundleFields = {
+  quantity: "",
+  markupPercentage: "",
+  markupFixed: "",
+  price: "",
+  manual: false,
+};
 
 export interface TierPricingFields {
   cost: string;
@@ -24,6 +50,7 @@ export interface TierPricingFields {
   halfPackMarkupPercentage: string;
   halfPackMarkupFixed: string;
   halfPackPrice: string;
+  bundles: BundleFields[];
 }
 
 /** True when the sell price was saved or typed and should survive a cost edit that has no markup. */
@@ -46,6 +73,7 @@ export const EMPTY_TIER_PRICING: TierPricingFields = {
   halfPackMarkupPercentage: "",
   halfPackMarkupFixed: "",
   halfPackPrice: "",
+  bundles: [],
 };
 
 /** New product: sell prices follow the cost until someone types a price. */
@@ -161,6 +189,7 @@ export function tierPricingFromProduct(product?: {
   halfPackMarkupPercentage?: number | string | null;
   halfPackMarkupFixed?: number | string | null;
   halfPackPrice?: number | string | null;
+  bundles?: ProductBundle[] | null;
 } | null): TierPricingFields {
   return {
     cost: textValue(product?.cost),
@@ -175,6 +204,60 @@ export function tierPricingFromProduct(product?: {
     halfPackMarkupPercentage: textValue(product?.halfPackMarkupPercentage),
     halfPackMarkupFixed: textValue(product?.halfPackMarkupFixed),
     halfPackPrice: textValue(product?.halfPackPrice),
+    bundles: (product?.bundles ?? []).map((bundle) => ({
+      quantity: textValue(bundle.quantity),
+      markupPercentage: textValue(bundle.markupPercentage),
+      markupFixed: textValue(bundle.markupFixed),
+      price: textValue(bundle.price),
+      manual: true,
+    })),
+  };
+}
+
+/** Pieces in the bundle, or 0 while it is not a whole number above 1. */
+export function bundleQuantity(bundle: BundleFields): number {
+  const quantity = Number(bundle.quantity);
+  return Number.isInteger(quantity) && quantity > 1 ? quantity : 0;
+}
+
+function bundleHasMarkup(bundle: BundleFields): boolean {
+  return (
+    parsePricingNumber(bundle.markupPercentage) !== 0 ||
+    parsePricingNumber(bundle.markupFixed) !== 0
+  );
+}
+
+function pricedFromCost(bundle: BundleFields, unitCost: number): BundleFields {
+  const quantity = bundleQuantity(bundle);
+  const price = quantity
+    ? applyMarkup(
+        pricingUnitCost(unitCost) * quantity,
+        parsePricingNumber(bundle.markupPercentage),
+        parsePricingNumber(bundle.markupFixed),
+      )
+    : 0;
+  return { ...bundle, price: price > 0 ? price.toFixed(2) : "", manual: false };
+}
+
+/** Changes one bundle and its price, by the same rules as a pack. */
+export function changeBundle(
+  fields: TierPricingFields,
+  index: number,
+  change: Partial<Omit<BundleFields, "manual">>,
+  unitCost: number,
+): TierPricingFields {
+  const edited = { ...fields.bundles[index], ...change };
+  const keepsPrice =
+    change.price !== undefined ||
+    (change.quantity === undefined &&
+      !bundleHasMarkup(edited) &&
+      edited.price.trim() !== "");
+  const bundle = keepsPrice
+    ? { ...edited, manual: true }
+    : pricedFromCost(edited, unitCost);
+  return {
+    ...fields,
+    bundles: fields.bundles.map((current, at) => (at === index ? bundle : current)),
   };
 }
 
@@ -225,6 +308,11 @@ export function changeExternalUnitCost(
       nextManual[tier] = false;
     }
   });
+  next.bundles = fields.bundles.map((bundle) =>
+    !bundle.manual || bundleHasMarkup(bundle) || bundle.price.trim() === ""
+      ? pricedFromCost(bundle, unitCost)
+      : bundle,
+  );
   return { fields: next, manual: nextManual };
 }
 
@@ -290,7 +378,50 @@ export function changeTierPrice(
   };
 }
 
-export function belowCostPricingMessage(
+/** Nothing was typed on it, so it is not saved. */
+function isBlankBundle(bundle: BundleFields): boolean {
+  return [
+    bundle.quantity,
+    bundle.markupPercentage,
+    bundle.markupFixed,
+    bundle.price,
+  ].every((value) => value.trim() === "");
+}
+
+function bundleProblem(
+  fields: TierPricingFields,
+  unitCost: number,
+): string | null {
+  const bundles = fields.bundles.filter((bundle) => !isBlankBundle(bundle));
+  if (bundles.length > MAX_BUNDLES) {
+    return `A product can have up to ${MAX_BUNDLES} bundles.`;
+  }
+  const seen = new Set<number>();
+  for (const bundle of bundles) {
+    const quantity = bundleQuantity(bundle);
+    const label = bundleLabel(quantity);
+    if (!quantity || quantity > MAX_BUNDLE_QUANTITY) {
+      return `Enter how many pieces are in each bundle, from 2 to ${MAX_BUNDLE_QUANTITY}.`;
+    }
+    if (seen.has(quantity)) return `${label} is listed twice.`;
+    seen.add(quantity);
+    if (quantity === tierQuantity(fields, "pack")) {
+      return `${label} is already the pack. Change its price there.`;
+    }
+    if (quantity === tierQuantity(fields, "halfPack")) {
+      return `${label} is already the half-pack. Change its price there.`;
+    }
+    const price = roundMoney(parsePricingNumber(bundle.price));
+    if (price <= 0) return `Enter a price for ${label}.`;
+    if (Math.round((price - tierBasis(unitCost, quantity)) * 100) < 0) {
+      return `The ${label} price cannot be below the cost of ${quantity} pieces. A profit of zero is allowed.`;
+    }
+  }
+  return null;
+}
+
+/** Why these prices cannot be saved, or null when they can. */
+export function pricingProblem(
   fields: TierPricingFields,
   unitCost = parsePricingNumber(fields.cost),
 ): string | null {
@@ -317,11 +448,12 @@ export function belowCostPricingMessage(
     }
   }
 
-  return null;
+  return bundleProblem(fields, unitCost);
 }
 
 export interface CatalogPricingIssue {
-  label: "Unit" | "Pack" | "Half-pack";
+  /** Unit, Pack, Half-pack, or a bundle such as By 8. */
+  label: string;
   price: number;
   cost: number;
   action: string;
@@ -343,6 +475,7 @@ export function catalogPricingIssues(product: {
   packPrice?: number | string | null;
   halfPackQuantity?: number | string | null;
   halfPackPrice?: number | string | null;
+  bundles?: ProductBundle[] | null;
 }): CatalogPricingIssue[] {
   const cost = pricingUnitCost(parsePricingNumber(product.cost));
   if (cost <= 0) return [];
@@ -390,6 +523,19 @@ export function catalogPricingIssues(product: {
     });
   }
 
+  for (const bundle of soldBundles(product.bundles)) {
+    const label = bundleLabel(bundle.quantity);
+    const bundleCost = roundMoney(cost * bundle.quantity);
+    if (Math.round((bundle.price - bundleCost) * 100) < 0) {
+      issues.push({
+        label,
+        price: bundle.price,
+        cost: bundleCost,
+        action: `${label} price is below the cost of ${bundle.quantity} pieces.`,
+      });
+    }
+  }
+
   return issues;
 }
 
@@ -415,6 +561,25 @@ function positiveMoneyOrNull(value: string): number | null {
   return parsed != null && parsed > 0 ? roundMoney(parsed) : null;
 }
 
+function bundlesPayload(bundles: BundleFields[]): ProductBundle[] {
+  return bundles
+    .flatMap((bundle) => {
+      const quantity = bundleQuantity(bundle);
+      const price = positiveMoneyOrNull(bundle.price);
+      return quantity && price != null
+        ? [
+            {
+              quantity,
+              price,
+              markupPercentage: nullablePricingNumber(bundle.markupPercentage),
+              markupFixed: nullablePricingNumber(bundle.markupFixed),
+            },
+          ]
+        : [];
+    })
+    .sort((a, b) => a.quantity - b.quantity);
+}
+
 export function tierPricingPayload(fields: TierPricingFields) {
   return {
     cost: parsePricingNumber(fields.cost),
@@ -429,16 +594,19 @@ export function tierPricingPayload(fields: TierPricingFields) {
     halfPackMarkupPercentage: nullablePricingNumber(fields.halfPackMarkupPercentage),
     halfPackMarkupFixed: nullablePricingNumber(fields.halfPackMarkupFixed),
     halfPackPrice: positiveMoneyOrNull(fields.halfPackPrice),
+    bundles: bundlesPayload(fields.bundles),
   };
 }
 
 /**
  * Prices and markups to store on a delivery line. Null clears a pack,
  * half-pack, or markup when the delivery is received. A blank unit price
- * is omitted so it cannot wipe the product's selling price.
+ * is omitted so it cannot wipe the product's selling price. Bundles only
+ * carry new prices: a delivery never adds one to the product or removes one.
  */
 export function deliveryPriceOverrides(fields: TierPricingFields) {
   const price = positiveMoneyOrNull(fields.price);
+  const bundles = bundlesPayload(fields.bundles);
   return {
     ...(price != null ? { priceOverride: price } : {}),
     packQuantityOverride: positiveIntOrNull(fields.packQuantity),
@@ -451,5 +619,6 @@ export function deliveryPriceOverrides(fields: TierPricingFields) {
     packMarkupFixed: nullablePricingNumber(fields.packMarkupFixed),
     halfPackMarkupPercentage: nullablePricingNumber(fields.halfPackMarkupPercentage),
     halfPackMarkupFixed: nullablePricingNumber(fields.halfPackMarkupFixed),
+    ...(bundles.length > 0 ? { bundleOverrides: bundles } : {}),
   };
 }

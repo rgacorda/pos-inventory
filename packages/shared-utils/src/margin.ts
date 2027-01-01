@@ -1,4 +1,6 @@
+import { ProductBundle } from "@pos/shared-types";
 import { parsePricingNumber, pricingUnitCost, roundMoney } from "./markup";
+import { bundleLabel, soldBundles } from "./pricing";
 
 /**
  * Gross margin of each way a product is sold.
@@ -8,14 +10,47 @@ import { parsePricingNumber, pricingUnitCost, roundMoney } from "./markup";
  * cost times the pieces in it, rounded the way selling prices are.
  */
 
-export const PRICE_FORMATS = ["UNIT", "PACK", "HALF_PACK"] as const;
-export type PriceFormat = (typeof PRICE_FORMATS)[number];
+/** The formats every product has one of at most, with fields of their own. */
+export const FIXED_FORMATS = ["UNIT", "PACK", "HALF_PACK"] as const;
+export type FixedFormat = (typeof FIXED_FORMATS)[number];
+/** A bundle of that many pieces, such as BY_8. */
+export type BundleFormat = `BY_${number}`;
+export type PriceFormat = FixedFormat | BundleFormat;
+export const PRICE_FORMAT_PATTERN = /^(UNIT|PACK|HALF_PACK|BY_[1-9]\d{0,5})$/;
 
-export const PRICE_FORMAT_LABELS: Record<PriceFormat, string> = {
+/** What prices are filtered and adjusted by. All bundles are one group. */
+export const PRICE_FORMAT_GROUPS = [...FIXED_FORMATS, "BUNDLE"] as const;
+export type PriceFormatGroup = (typeof PRICE_FORMAT_GROUPS)[number];
+
+export const PRICE_GROUP_LABELS: Record<PriceFormatGroup, string> = {
   UNIT: "Unit",
   PACK: "Pack",
   HALF_PACK: "Half-pack",
+  BUNDLE: "Bundles",
 };
+
+export function isBundleFormat(format: PriceFormat): format is BundleFormat {
+  return format.startsWith("BY_");
+}
+
+export function bundleFormat(quantity: number): BundleFormat {
+  return `BY_${quantity}`;
+}
+
+/** Pieces in a bundle format. */
+export function bundleFormatQuantity(format: BundleFormat): number {
+  return Number(format.slice(3));
+}
+
+export function priceFormatGroup(format: PriceFormat): PriceFormatGroup {
+  return isBundleFormat(format) ? "BUNDLE" : format;
+}
+
+export function priceFormatLabel(format: PriceFormat): string {
+  return isBundleFormat(format)
+    ? bundleLabel(bundleFormatQuantity(format))
+    : PRICE_GROUP_LABELS[format];
+}
 
 export const PRICE_FORMAT_FIELDS = {
   UNIT: {
@@ -47,11 +82,12 @@ export interface PricedProduct {
   packPrice?: Amount;
   halfPackQuantity?: Amount;
   halfPackPrice?: Amount;
+  bundles?: ProductBundle[] | null;
 }
 
 export interface FormatPricing {
   format: PriceFormat;
-  /** Pieces in one unit, pack, or half-pack. */
+  /** Pieces in one unit, pack, half-pack, or bundle. */
   quantity: number;
   price: number;
   /** Null when the product has no cost, so its margin is unknown. */
@@ -76,11 +112,21 @@ export function formatPricing(
   product: PricedProduct,
   format: PriceFormat,
 ): FormatPricing | null {
-  const fields = PRICE_FORMAT_FIELDS[format];
-  const quantity = fields.quantity
-    ? Math.trunc(parsePricingNumber(product[fields.quantity]))
-    : 1;
-  const price = roundMoney(parsePricingNumber(product[fields.price]));
+  let quantity = 1;
+  let price = 0;
+  if (isBundleFormat(format)) {
+    quantity = bundleFormatQuantity(format);
+    price = roundMoney(
+      soldBundles(product.bundles).find((bundle) => bundle.quantity === quantity)
+        ?.price ?? 0,
+    );
+  } else {
+    const fields = PRICE_FORMAT_FIELDS[format];
+    if (fields.quantity) {
+      quantity = Math.trunc(parsePricingNumber(product[fields.quantity]));
+    }
+    price = roundMoney(parsePricingNumber(product[fields.price]));
+  }
   if (quantity <= 0 || price <= 0) return null;
 
   const unitCost = pricingUnitCost(parsePricingNumber(product.cost));
@@ -95,9 +141,14 @@ export function formatPricing(
   };
 }
 
+/** The bundles of a product, as formats. */
+export function bundleFormats(product: PricedProduct): BundleFormat[] {
+  return soldBundles(product.bundles).map(({ quantity }) => bundleFormat(quantity));
+}
+
 /** Only the formats the product is really sold in. */
 export function productPricing(product: PricedProduct): FormatPricing[] {
-  return PRICE_FORMATS.flatMap((format) => {
+  return [...FIXED_FORMATS, ...bundleFormats(product)].flatMap((format) => {
     const pricing = formatPricing(product, format);
     return pricing ? [pricing] : [];
   });

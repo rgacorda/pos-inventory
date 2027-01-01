@@ -3,10 +3,11 @@ import type {
   MarginThresholds,
   PriceAdjustment,
   PriceFormat,
+  PriceFormatGroup,
   ProductSales,
 } from "@pos/shared-utils";
 import axios, { AxiosInstance } from "axios";
-import type { AuthResponseDto, LoginDto } from "@pos/shared-types";
+import type { AuthResponseDto, LoginDto, ProductBundle } from "@pos/shared-types";
 import type {
   ActivityReport,
   BusinessReport,
@@ -79,6 +80,7 @@ export interface PricingProduct {
   packPrice: string | null;
   halfPackQuantity: number | null;
   halfPackPrice: string | null;
+  bundles: ProductBundle[];
   bulkPricing: BulkPricingRule;
   supplier: { id: string; name: string } | null;
 }
@@ -577,7 +579,7 @@ class APIClient {
     data: PriceAdjustment & {
       id: string;
       category: string;
-      formats: PriceFormat[];
+      formats: PriceFormatGroup[];
       products: Array<{
         productId: string;
         overrideExclusion?: boolean;
@@ -615,7 +617,7 @@ class APIClient {
     limit: number;
     batchId?: string;
     method?: PriceChangeMethod;
-    format?: PriceFormat;
+    format?: PriceFormatGroup;
     search?: string;
     startDate?: string;
     endDate?: string;

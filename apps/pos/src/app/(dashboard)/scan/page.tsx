@@ -77,6 +77,8 @@ function packFieldsForItem(
     packQuantity: item.packQuantity ?? product?.packQuantity,
     halfPackPrice: item.halfPackPrice ?? product?.halfPackPrice,
     halfPackQuantity: item.halfPackQuantity ?? product?.halfPackQuantity,
+    bundles: item.bundles,
+    piecePrice: item.piecePrice,
   };
 }
 

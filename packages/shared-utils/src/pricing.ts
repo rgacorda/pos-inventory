@@ -1,4 +1,25 @@
-import { CreateOrderItemDto } from "@pos/shared-types";
+import { ProductBundle } from "@pos/shared-types";
+
+/** Bundle sizes one product can have on top of its pack and half-pack. */
+export const MAX_BUNDLES = 10;
+export const MAX_BUNDLE_QUANTITY = 1000;
+
+export function bundleLabel(quantity: number): string {
+  return `By ${quantity}`;
+}
+
+/** The bundles that can be sold, smallest first. */
+export function soldBundles(
+  bundles: Array<Pick<ProductBundle, "quantity" | "price">> | null | undefined,
+): Array<{ quantity: number; price: number }> {
+  return (bundles ?? [])
+    .map(({ quantity, price }) => ({
+      quantity: Math.trunc(Number(quantity)) || 0,
+      price: Number(price) || 0,
+    }))
+    .filter(({ quantity, price }) => quantity > 1 && price > 0)
+    .sort((a, b) => a.quantity - b.quantity);
+}
 
 /**
  * Determine which pricing tier applies for a given quantity.
@@ -29,11 +50,97 @@ export function getActivePriceTier(
 export interface PriceBreakdown {
   packs: number;
   halfPacks: number;
+  /** The other sizes used, smallest first. */
+  bundles: Array<{ quantity: number; count: number }>;
   units: number;
   packSubtotal: number;
   halfPackSubtotal: number;
+  bundleSubtotal: number;
   unitSubtotal: number;
   total: number;
+}
+
+interface PackSize {
+  quantity: number;
+  price: number;
+}
+
+/** How many of each size fit when they are filled one after the other. */
+function fillSizes(quantity: number, sizes: PackSize[]): number[] {
+  let remaining = quantity;
+  return sizes.map((size) => {
+    if (size.quantity <= 0) return 0;
+    const count = Math.floor(remaining / size.quantity);
+    remaining -= count * size.quantity;
+    return count;
+  });
+}
+
+/**
+ * How many of each size make up the quantity at the lowest price. Whatever is
+ * left is sold by the piece. For the same price the fewest items are used.
+ */
+function cheapestSizes(
+  quantity: number,
+  unitPrice: number,
+  sizes: PackSize[],
+): number[] {
+  const counts = sizes.map(() => 0);
+  // Whole centavos, so equal prices compare as equal.
+  const cents = sizes.map(({ price }) => Math.round(price * 100));
+  const unitCents = Math.round(unitPrice * 100);
+
+  // Of a large quantity, all but a small part is always in the size with the
+  // lowest price per piece. Only that part has to be worked out.
+  let best = -1;
+  let largest = 1;
+  sizes.forEach((size, index) => {
+    if (size.quantity <= 0) return;
+    largest = Math.max(largest, size.quantity);
+    const bestQuantity = best < 0 ? 1 : sizes[best].quantity;
+    const bestCents = best < 0 ? unitCents : cents[best];
+    const difference = cents[index] * bestQuantity - bestCents * size.quantity;
+    if (difference < 0 || (difference === 0 && size.quantity > bestQuantity)) {
+      best = index;
+    }
+  });
+  let remaining = quantity;
+  const bestQuantity = best < 0 ? 1 : sizes[best].quantity;
+  const limit = bestQuantity * largest;
+  if (remaining > limit) {
+    const filled = Math.ceil((remaining - limit) / bestQuantity);
+    if (best >= 0) counts[best] = filled;
+    remaining -= filled * bestQuantity;
+  }
+
+  const cost = new Float64Array(remaining + 1);
+  const items = new Int32Array(remaining + 1);
+  const last = new Int16Array(remaining + 1);
+  for (let pieces = 1; pieces <= remaining; pieces++) {
+    cost[pieces] = cost[pieces - 1] + unitCents;
+    items[pieces] = items[pieces - 1] + 1;
+    last[pieces] = -1;
+    for (let index = 0; index < sizes.length; index++) {
+      const size = sizes[index].quantity;
+      if (size <= 0 || size > pieces) continue;
+      const price = cost[pieces - size] + cents[index];
+      const count = items[pieces - size] + 1;
+      if (
+        price < cost[pieces] ||
+        (price === cost[pieces] && count < items[pieces])
+      ) {
+        cost[pieces] = price;
+        items[pieces] = count;
+        last[pieces] = index;
+      }
+    }
+  }
+  while (remaining > 0) {
+    const index = last[remaining];
+    if (index >= 0) counts[index]++;
+    remaining -= index >= 0 ? sizes[index].quantity : 1;
+  }
+  return counts;
 }
 
 /**
@@ -43,12 +150,18 @@ export interface PriceBreakdown {
  * (packPrice + 1 × unitPrice) rather than discounting the extra piece at
  * the pack's per-unit rate.
  *
+ * A product with other bundle sizes is priced at the cheapest way to make up
+ * the quantity instead, because filling the largest size first can cost more:
+ * 16 pieces are two bundles of 8, not a pack of 12 and 4 loose ones. Without
+ * a unit price that cannot be compared, so the largest sizes go first.
+ *
  * @param quantity       - Number of items being purchased
  * @param unitPrice      - Price per single item
  * @param packPrice      - Total sell price for a full pack (optional)
  * @param packQuantity   - Items that make a full pack (optional)
  * @param halfPackPrice  - Total sell price for a half-pack (optional)
  * @param halfPackQuantity - Items that make a half-pack (optional)
+ * @param bundles        - Other sizes with their own price (optional)
  */
 export function calculatePriceBreakdown(
   quantity: number,
@@ -57,31 +170,69 @@ export function calculatePriceBreakdown(
   packQuantity?: number,
   halfPackPrice?: number,
   halfPackQuantity?: number,
+  bundles?: ProductBundle[] | null,
 ): PriceBreakdown {
-  let remaining = Math.max(0, quantity);
-  let packs = 0;
-  let halfPacks = 0;
+  const pieces = Math.max(0, quantity);
+  const size = (price?: number, count?: number): PackSize =>
+    price && count ? { quantity: count, price } : { quantity: 0, price: 0 };
+  const others = soldBundles(bundles);
+  const sizes = [
+    size(packPrice, packQuantity),
+    size(halfPackPrice, halfPackQuantity),
+    ...others,
+  ];
 
-  if (packPrice && packQuantity && packQuantity > 0) {
-    packs = Math.floor(remaining / packQuantity);
-    remaining -= packs * packQuantity;
+  let counts: number[];
+  if (others.length === 0) {
+    counts = fillSizes(pieces, sizes);
+  } else if (unitPrice > 0) {
+    counts = cheapestSizes(Math.floor(pieces), unitPrice, sizes);
+  } else {
+    const order = sizes
+      .map((_, index) => index)
+      .sort((a, b) => sizes[b].quantity - sizes[a].quantity);
+    const filled = fillSizes(
+      pieces,
+      order.map((index) => sizes[index]),
+    );
+    counts = sizes.map((_, index) => filled[order.indexOf(index)]);
   }
 
-  if (halfPackPrice && halfPackQuantity && halfPackQuantity > 0) {
-    halfPacks = Math.floor(remaining / halfPackQuantity);
-    remaining -= halfPacks * halfPackQuantity;
-  }
-
-  const units = remaining;
+  const [packs, halfPacks, ...otherCounts] = counts;
+  const used = others.flatMap((bundle, index) =>
+    otherCounts[index] > 0
+      ? [{ quantity: bundle.quantity, count: otherCounts[index] }]
+      : [],
+  );
+  const units =
+    pieces -
+    sizes.reduce((sum, { quantity }, index) => sum + quantity * counts[index], 0);
+  const bundleSubtotal = Number(
+    others
+      .reduce((sum, { price }, index) => sum + price * otherCounts[index], 0)
+      .toFixed(2),
+  );
   const packSubtotal = Number((packs * (packPrice || 0)).toFixed(2));
   const halfPackSubtotal = Number((halfPacks * (halfPackPrice || 0)).toFixed(2));
   const unitSubtotal = Number((units * unitPrice).toFixed(2));
-  const total = Number((packSubtotal + halfPackSubtotal + unitSubtotal).toFixed(2));
+  const total = Number(
+    (packSubtotal + halfPackSubtotal + bundleSubtotal + unitSubtotal).toFixed(2),
+  );
 
-  return { packs, halfPacks, units, packSubtotal, halfPackSubtotal, unitSubtotal, total };
+  return {
+    packs,
+    halfPacks,
+    bundles: used,
+    units,
+    packSubtotal,
+    halfPackSubtotal,
+    bundleSubtotal,
+    unitSubtotal,
+    total,
+  };
 }
 
-/** Short cart label such as "2 packs + 1 half-pack + 3 pcs". Empty when the line is only loose pieces. */
+/** Short cart label such as "2 packs + 1 half-pack + 1 × By 8 + 3 pcs". Empty when the line is only loose pieces. */
 export function formatPriceBreakdownLabel(breakdown: PriceBreakdown): string {
   const parts: string[] = [];
   if (breakdown.packs > 0) {
@@ -92,64 +243,78 @@ export function formatPriceBreakdownLabel(breakdown: PriceBreakdown): string {
       `${breakdown.halfPacks} half-pack${breakdown.halfPacks === 1 ? "" : "s"}`,
     );
   }
+  for (const { quantity, count } of breakdown.bundles) {
+    parts.push(`${count} × ${bundleLabel(quantity)}`);
+  }
   if (breakdown.units > 0 && parts.length > 0) {
     parts.push(`${breakdown.units} pc${breakdown.units === 1 ? "" : "s"}`);
   }
   return parts.join(" + ");
 }
 
+type Amount = number | string | null;
+
 /**
  * Fields needed to count how many items a line represents.
- * Quantity is stored in pieces. Pack fields turn full packs and half-packs
- * into single items.
+ * Quantity is stored in pieces. Pack fields turn full packs, half-packs, and
+ * bundles into single items.
  */
 export interface SoldItemCountInput {
-  quantity: number;
-  packPrice?: number | null;
-  packQuantity?: number | null;
-  halfPackPrice?: number | null;
-  halfPackQuantity?: number | null;
+  quantity?: Amount;
+  packPrice?: Amount;
+  packQuantity?: Amount;
+  halfPackPrice?: Amount;
+  halfPackQuantity?: Amount;
+  bundles?: ProductBundle[] | null;
+  /** Price of one loose piece, to tell which bundles the sale used. */
+  piecePrice?: Amount;
 }
 
-function positiveAmount(value?: number | null): number | undefined {
+function positiveAmount(value?: Amount): number | undefined {
   const amount = Number(value);
   return Number.isFinite(amount) && amount > 0 ? amount : undefined;
 }
 
-/**
- * Count the sold items on one line.
- *
- * A pack counts as one item, and a half-pack counts as one item. Pieces that
- * do not fill a pack or half-pack still count one each. A line of 12 pieces
- * priced as one pack is 1 item, not 12.
- */
-export function calculateSoldItemCount(item: SoldItemCountInput): number {
+/** How a sold line was made up. Products sold only by the piece have units. */
+function soldBreakdown(item: SoldItemCountInput): PriceBreakdown {
   const quantity = Number(item.quantity);
-  if (!Number.isFinite(quantity) || quantity <= 0) return 0;
 
   const packPrice = positiveAmount(item.packPrice);
   const packQuantity = positiveAmount(item.packQuantity);
   const halfPackPrice = positiveAmount(item.halfPackPrice);
   const halfPackQuantity = positiveAmount(item.halfPackQuantity);
-  const hasPack = packPrice != null && packQuantity != null;
-  const hasHalf = halfPackPrice != null && halfPackQuantity != null;
-  if (!hasPack && !hasHalf) return quantity;
-
-  const breakdown = calculatePriceBreakdown(
-    quantity,
-    0,
-    hasPack ? packPrice : undefined,
-    hasPack ? packQuantity : undefined,
-    hasHalf ? halfPackPrice : undefined,
-    hasHalf ? halfPackQuantity : undefined,
+  return calculatePriceBreakdown(
+    Number.isFinite(quantity) ? quantity : 0,
+    positiveAmount(item.piecePrice) ?? 0,
+    packPrice,
+    packQuantity,
+    halfPackPrice,
+    halfPackQuantity,
+    item.bundles,
   );
-  return breakdown.packs + breakdown.halfPacks + breakdown.units;
+}
+
+/**
+ * Count the sold items on one line.
+ *
+ * A pack, a half-pack, and a bundle count as one item each. Pieces that do
+ * not fill one still count one each. A line of 12 pieces priced as one pack
+ * is 1 item, not 12.
+ */
+export function calculateSoldItemCount(item: SoldItemCountInput): number {
+  const { packs, halfPacks, bundles, units } = soldBreakdown(item);
+  return bundles.reduce((sum, { count }) => sum + count, packs + halfPacks + units);
+}
+
+/** Packs in a sold line, such as "1 pack + 2 pcs". Empty for loose pieces. */
+export function soldPacksLabel(item: SoldItemCountInput): string {
+  return formatPriceBreakdownLabel(soldBreakdown(item));
 }
 
 /**
  * Sum sold items across a list of lines.
- * This is the order's Total Items: each pack or half-pack counts as one,
- * and loose pieces count individually.
+ * This is the order's Total Items: each pack, half-pack, or bundle counts as
+ * one, and loose pieces count individually.
  */
 export function calculateTotalSoldItemCount(items: SoldItemCountInput[]): number {
   return items.reduce((sum, item) => sum + calculateSoldItemCount(item), 0);
@@ -164,12 +329,13 @@ export interface PieceSurchargeSource {
   packQuantity?: number | null;
   halfPackPrice?: number | null;
   halfPackQuantity?: number | null;
+  bundles?: ProductBundle[] | null;
 }
 
 /**
  * Per-piece fee for convenience and refrigeration. The percent is taken from
- * the catalog piece price, then the fixed amounts are added. Pack and
- * half-pack prices pick this up once per piece inside the tier.
+ * the catalog piece price, then the fixed amounts are added. Pack, half-pack,
+ * and bundle prices pick this up once per piece inside the tier.
  */
 export function pieceSurcharge(
   product: PieceSurchargeSource,
@@ -213,6 +379,14 @@ export function withPieceSurcharge<T extends PieceSurchargeSource>(
       (Number(product.halfPackPrice) + surcharge * halfPackQuantity).toFixed(2),
     );
   }
+  if (product.bundles?.length) {
+    next.bundles = product.bundles.map((bundle) => ({
+      ...bundle,
+      price: Number(
+        (Number(bundle.price) + surcharge * Number(bundle.quantity)).toFixed(2),
+      ),
+    }));
+  }
   return next;
 }
 
@@ -229,6 +403,7 @@ export function calculateEffectivePrice(
   packQuantity?: number,
   halfPackPrice?: number,
   halfPackQuantity?: number,
+  bundles?: ProductBundle[] | null,
 ): number {
   if (quantity <= 0) return unitPrice;
   const breakdown = calculatePriceBreakdown(
@@ -238,6 +413,7 @@ export function calculateEffectivePrice(
     packQuantity,
     halfPackPrice,
     halfPackQuantity,
+    bundles,
   );
   return breakdown.total / quantity;
 }

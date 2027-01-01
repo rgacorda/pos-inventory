@@ -1,9 +1,13 @@
 "use client";
 
-import { calculateTotalSoldItemCount, formatCurrency, formatDateTime } from "@pos/shared-utils";
+import {
+  calculateTotalSoldItemCount,
+  formatCurrency,
+  formatDateTime,
+  soldPacksLabel,
+} from "@pos/shared-utils";
 import type { ReceiptPaperSize } from "@/lib/db";
 import {
-  receiptItemNote,
   receiptStoreName,
   type ReceiptData,
 } from "@/lib/receipt-template";
@@ -108,7 +112,7 @@ export function ReceiptContent({
             </span>
           </div>
           {items.map((item, index) => {
-            const note = receiptItemNote(item);
+            const note = soldPacksLabel(item);
             return (
               <div key={index} className="mb-1">
                 <div className="flex gap-1 tabular-nums items-start">
@@ -129,7 +133,7 @@ export function ReceiptContent({
       ) : (
         <div>
           {items.map((item, index) => {
-            const note = receiptItemNote(item);
+            const note = soldPacksLabel(item);
             return (
               <div key={index} className="mb-1">
                 <div className="break-words w-full">{item.name}</div>

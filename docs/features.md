@@ -12,7 +12,7 @@ What each app does. Who may do what is in [Architecture](architecture.md#roles).
 | Catalog Product (`/products`) | Look up products and prices |
 | Select terminal (`/select-terminal`) | Choose which register this device is. Needed once |
 
-- **Prices:** by piece, half pack, or pack, with an optional add-on and a convenience fee.
+- **Prices:** by piece, half pack, pack, or bundle (see [Bundles](#bundles)), with an optional add-on and a convenience fee.
 - **Payments:** cash, card, digital wallet, or store credit.
 - **Manual items:** sell something that is not in the catalog. These have no stock.
 - **Customers:** find one by phone or name, register a new one, and earn or use loyalty points.
@@ -52,6 +52,17 @@ The four-digit PIN is asked before removing an item, clearing the order, adding 
 - **Deliveries:** stock is added when a delivery is marked as received. The top of the page compares this month and last month: what was received, and for admins also what the sold products cost.
 - **Return Items:** goods sent back to a supplier. Stock is taken off when the return is recorded, and replacements are added when it is resolved.
 - **Suppliers:** contact details, average purchases, and incentives.
+
+#### Bundles
+
+A product has one pack and one half-pack. Other sizes that the store puts together itself, such as by 6, by 8, or by 20, are added under **Bundles** on the product form. Each has its own price, and a product can have up to 10.
+
+- **At the register** each size has its own button. The quantity is then charged at the lowest price the sizes allow, so a customer never pays more than another combination would cost. With a pack of 12 at ₱108, by 8 at ₱74, and ₱10 a piece, 20 pieces are one pack and one by 8: ₱182.
+- **Products without bundles** are priced as before: packs first, then half-packs, then pieces.
+- **When a delivery changes the cost,** a bundle with a markup gets a new price, and one without keeps its price. The delivery form shows both and lets you change them. Bundles are added and removed on the product only.
+- **Price & Margin** covers bundles too, including bulk changes and the price history.
+
+Stock is always counted in pieces. Receiving a delivery and counting stock use packs and half-packs, not bundles.
 
 ### Sales
 

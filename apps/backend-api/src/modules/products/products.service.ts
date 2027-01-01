@@ -12,7 +12,13 @@ import { InventoryVarianceCount } from '../../entities/inventory-variance-count.
 import { Supplier } from '../../entities/supplier.entity';
 import { CreateProductDto, ExpectedPricingDto, UpdateProductDto } from './dto';
 import { UserRole } from '@pos/shared-types';
-import { applyMarkup, belowCostPricingMessage, roundMoney } from '@pos/shared-utils';
+import {
+  applyMarkup,
+  bundleLabel,
+  pricingProblem,
+  roundMoney,
+  tierPricingFromProduct,
+} from '@pos/shared-utils';
 import { requireOrganizationId } from '../../common/organization-scope';
 import { recordPriceChanges } from '../../common/price-history';
 import { lockProduct } from '../../common/sale-stock';
@@ -53,6 +59,16 @@ export class ProductsService {
       );
       dto.halfPackPrice = computed > 0 ? computed : (null as any);
     }
+
+    // The column is never null, and the sizes are kept smallest first.
+    dto.bundles = (dto.bundles ?? [])
+      .map(({ quantity, price, markupPercentage, markupFixed }) => ({
+        quantity,
+        price,
+        markupPercentage: markupPercentage ?? null,
+        markupFixed: markupFixed ?? null,
+      }))
+      .sort((a, b) => a.quantity - b.quantity);
   }
 
   async create(createProductDto: CreateProductDto, requestingUser: any) {
@@ -77,7 +93,7 @@ export class ProductsService {
     }
 
     this.computePackPrices(createProductDto);
-    this.assertNonNegativeProfit(createProductDto);
+    this.assertSellable(createProductDto);
 
     const product = this.productsRepository.create(createProductDto);
     return this.productsRepository.save(product);
@@ -196,7 +212,7 @@ export class ProductsService {
       }
 
       this.computePackPrices(locked);
-      this.assertNonNegativeProfit(locked);
+      this.assertSellable(locked);
       await this.recordProductEdits(locked, before, requestingUser);
       await recordPriceChanges(manager, before, locked, {
         method: 'PRODUCT_FORM',
@@ -365,6 +381,16 @@ export class ProductsService {
         );
       }
     }
+    const prices = (bundles?: Array<{ quantity: number; price: number }>) =>
+      (bundles ?? [])
+        .map(({ quantity, price }) => `${quantity}:${Number(price)}`)
+        .sort()
+        .join();
+    if (expected.bundles && prices(expected.bundles) !== prices(product.bundles)) {
+      throw new ConflictException(
+        `The bundles of ${product.name} changed while this form was open. Close the form, refresh, and edit it again.`,
+      );
+    }
   }
 
   private snapshotProduct(product: ProductEntity) {
@@ -386,6 +412,7 @@ export class ProductsService {
       halfPackPrice: product.halfPackPrice,
       halfPackMarkupPercentage: product.halfPackMarkupPercentage,
       halfPackMarkupFixed: product.halfPackMarkupFixed,
+      bundles: product.bundles,
       markupPercentage: product.markupPercentage,
       markupFixed: product.markupFixed,
       supplierId: product.supplierId,
@@ -451,6 +478,7 @@ export class ProductsService {
       this.displayMoney(before.halfPackPrice),
       this.displayMoney(product.halfPackPrice),
     );
+    for (const change of this.bundleChanges(before, product)) changes.push(change);
 
     if (changes.length === 0) return;
 
@@ -463,6 +491,40 @@ export class ProductsService {
         changes,
       },
     ];
+  }
+
+  /** One entry per thing that changed about a bundle, for the edit log. */
+  private bundleChanges(
+    before: Pick<ProductEntity, 'bundles'>,
+    after: Pick<ProductEntity, 'bundles'>,
+  ) {
+    const sizes = new Set(
+      [...before.bundles, ...after.bundles].map(({ quantity }) => quantity),
+    );
+    return [...sizes]
+      .sort((a, b) => a - b)
+      .flatMap((size) => {
+        const from = before.bundles.find(({ quantity }) => quantity === size);
+        const to = after.bundles.find(({ quantity }) => quantity === size);
+        const label = bundleLabel(size);
+        return [
+          {
+            label: `${label} markup %`,
+            from: this.displayPercent(from?.markupPercentage),
+            to: this.displayPercent(to?.markupPercentage),
+          },
+          {
+            label: `${label} fixed markup`,
+            from: this.displayMoney(from?.markupFixed),
+            to: this.displayMoney(to?.markupFixed),
+          },
+          {
+            label: `${label} price`,
+            from: this.displayMoney(from?.price),
+            to: this.displayMoney(to?.price),
+          },
+        ].filter((change) => change.from !== change.to);
+      });
   }
 
   private async supplierName(id: string | null, organizationId: string) {
@@ -523,40 +585,13 @@ export class ProductsService {
   }
 
   /**
-   * Unit, pack, and half-pack selling prices may match cost (zero profit)
-   * but cannot go below it.
+   * Selling prices may match cost (zero profit) but cannot go below it, and
+   * each bundle needs a size and a price of its own.
    */
-  private assertNonNegativeProfit(dto: {
-    cost?: number | null;
-    price?: number | null;
-    packQuantity?: number | null;
-    packPrice?: number | null;
-    halfPackQuantity?: number | null;
-    halfPackPrice?: number | null;
-  }) {
-    const message = belowCostPricingMessage(
-      {
-        cost: dto.cost == null ? '' : String(dto.cost),
-        price: dto.price == null ? '' : String(dto.price),
-        markupPercentage: '',
-        markupFixed: '',
-        packQuantity: dto.packQuantity ? String(dto.packQuantity) : '',
-        packMarkupPercentage: '',
-        packMarkupFixed: '',
-        packPrice:
-          dto.packPrice != null && Number(dto.packPrice) > 0
-            ? String(dto.packPrice)
-            : '',
-        halfPackQuantity: dto.halfPackQuantity ? String(dto.halfPackQuantity) : '',
-        halfPackMarkupPercentage: '',
-        halfPackMarkupFixed: '',
-        halfPackPrice:
-          dto.halfPackPrice != null && Number(dto.halfPackPrice) > 0
-            ? String(dto.halfPackPrice)
-            : '',
-      },
-      Number(dto.cost) || 0,
-    );
+  private assertSellable(
+    product: Parameters<typeof tierPricingFromProduct>[0],
+  ) {
+    const message = pricingProblem(tierPricingFromProduct(product));
     if (message) {
       throw new BadRequestException(message);
     }

@@ -36,7 +36,7 @@ import {
   uniqueCategories,
 } from "@/lib/product-search";
 import { Eye, EyeOff, Search } from "lucide-react";
-import { formatStockQuantity } from "@pos/shared-utils";
+import { formatStockQuantity, soldBundles } from "@pos/shared-utils";
 
 interface ProductSearchDialogProps {
   open: boolean;
@@ -298,6 +298,14 @@ export function ProductSearchDialog({
                                   {product.halfPackQuantity}pc
                                 </div>
                               )}
+                            {soldBundles(product.bundles).map((bundle) => (
+                              <div
+                                key={bundle.quantity}
+                                className="text-xs text-violet-600"
+                              >
+                                ₱{bundle.price.toFixed(2)}/{bundle.quantity}pc
+                              </div>
+                            ))}
                           </div>
                         </TableCell>
                         {showItemCounts && (

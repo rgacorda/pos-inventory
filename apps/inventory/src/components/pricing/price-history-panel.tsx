@@ -6,10 +6,11 @@ import type { DateRange } from "react-day-picker";
 import { IconCalendar } from "@tabler/icons-react";
 import {
   grossMargin,
-  PRICE_FORMAT_LABELS,
-  PRICE_FORMATS,
+  PRICE_FORMAT_GROUPS,
+  PRICE_GROUP_LABELS,
+  priceFormatLabel,
   type MarginThresholds,
-  type PriceFormat,
+  type PriceFormatGroup,
 } from "@pos/shared-utils";
 import { MarginBadge } from "@/components/pricing/margin-badge";
 import { Badge } from "@/components/ui/badge";
@@ -108,7 +109,7 @@ export function PriceHistoryPanel({
         limit: PAGE_SIZE,
         batchId: batch?.id,
         method: method === ALL ? undefined : (method as PriceChangeMethod),
-        format: priceFormat === ALL ? undefined : (priceFormat as PriceFormat),
+        format: priceFormat === ALL ? undefined : (priceFormat as PriceFormatGroup),
         search: search.trim() || undefined,
         startDate: range?.from ? startOfDay(range.from).toISOString() : undefined,
         endDate: range?.from
@@ -192,9 +193,9 @@ export function PriceHistoryPanel({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={ALL}>All formats</SelectItem>
-            {PRICE_FORMATS.map((key) => (
+            {PRICE_FORMAT_GROUPS.map((key) => (
               <SelectItem key={key} value={key}>
-                {PRICE_FORMAT_LABELS[key]}
+                {PRICE_GROUP_LABELS[key]}
               </SelectItem>
             ))}
           </SelectContent>
@@ -267,7 +268,7 @@ export function PriceHistoryPanel({
                       </div>
                     </TableCell>
                     <TableCell>
-                      {PRICE_FORMAT_LABELS[row.format]}
+                      {priceFormatLabel(row.format)}
                       {row.format !== "UNIT" ? (
                         <div className="text-xs text-muted-foreground">
                           {row.newQuantity || row.previousQuantity} pcs
@@ -379,7 +380,7 @@ export function PriceHistoryPanel({
               <DialogHeader>
                 <DialogTitle>Restore {restoring.productName}?</DialogTitle>
                 <DialogDescription>
-                  The {PRICE_FORMAT_LABELS[restoring.format].toLowerCase()} price
+                  The {priceFormatLabel(restoring.format).toLowerCase()} price
                   goes from {peso(restoring.currentPrice)} to{" "}
                   {peso(restoring.previousPrice)}. This is added to the history as
                   a new change.

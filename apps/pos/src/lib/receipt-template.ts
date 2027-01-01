@@ -1,22 +1,18 @@
 import {
-  calculatePriceBreakdown,
   calculateTotalSoldItemCount,
   formatCurrency,
   formatDateTime,
-  formatPriceBreakdownLabel,
+  type SoldItemCountInput,
+  soldPacksLabel,
 } from "@pos/shared-utils";
 import type { ReceiptPaperSize } from "@/lib/db";
 import { renderBarcodeSvg } from "@/lib/code128";
 
-export interface ReceiptItem {
+export interface ReceiptItem extends SoldItemCountInput {
   name: string;
   quantity: number;
   unitPrice: number;
   total: number;
-  packPrice?: number;
-  packQuantity?: number;
-  halfPackPrice?: number;
-  halfPackQuantity?: number;
 }
 
 export interface ReceiptOrganization {
@@ -104,39 +100,6 @@ function esc(value: string | number | undefined | null): string {
   return escapeHtml(String(value));
 }
 
-function positiveAmount(value?: number | null): number | undefined {
-  const amount = Number(value);
-  return Number.isFinite(amount) && amount > 0 ? amount : undefined;
-}
-
-/**
- * Short line under an item, such as "1 pack + 1 half-pack + 2 pcs".
- * Empty when the line is only loose pieces, so a normal sale stays one row.
- */
-export function receiptItemNote(item: ReceiptItem): string {
-  const quantity = Number(item.quantity);
-  if (!Number.isFinite(quantity) || quantity <= 0) return "";
-
-  const packPrice = positiveAmount(item.packPrice);
-  const packQuantity = positiveAmount(item.packQuantity);
-  const halfPackPrice = positiveAmount(item.halfPackPrice);
-  const halfPackQuantity = positiveAmount(item.halfPackQuantity);
-  const hasPack = packPrice != null && packQuantity != null;
-  const hasHalf = halfPackPrice != null && halfPackQuantity != null;
-  if (!hasPack && !hasHalf) return "";
-
-  return formatPriceBreakdownLabel(
-    calculatePriceBreakdown(
-      quantity,
-      0,
-      hasPack ? packPrice : undefined,
-      hasPack ? packQuantity : undefined,
-      hasHalf ? halfPackPrice : undefined,
-      hasHalf ? halfPackQuantity : undefined,
-    ),
-  );
-}
-
 function line(): string {
   return `<div class="line"></div>`;
 }
@@ -196,7 +159,7 @@ function buildReceiptBodyHtml(data: ReceiptData, paperSize: ReceiptPaperSize): s
       </div>
       ${data.items
         .map((item) => {
-          const note = receiptItemNote(item);
+          const note = soldPacksLabel(item);
           return `
         <div class="item-block">
           <div class="item-row">
@@ -215,7 +178,7 @@ function buildReceiptBodyHtml(data: ReceiptData, paperSize: ReceiptPaperSize): s
     `
     : data.items
         .map((item) => {
-          const note = receiptItemNote(item);
+          const note = soldPacksLabel(item);
           return `
         <div class="item-narrow">
           <div class="item-name">${esc(item.name)}</div>

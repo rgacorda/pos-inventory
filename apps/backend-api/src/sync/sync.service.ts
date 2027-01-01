@@ -1097,6 +1097,7 @@ export class SyncService {
       'product.halfPackQuantity',
       'product.halfPackMarkupPercentage',
       'product.halfPackMarkupFixed',
+      'product.bundles',
       'product.addonPrice',
       'product.convenienceMarkupPercentage',
       'product.convenienceMarkup',

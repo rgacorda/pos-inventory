@@ -2,10 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ArrowLeftRight } from "lucide-react";
-import {
-  calculatePriceBreakdown,
-  formatPriceBreakdownLabel,
-} from "@pos/shared-utils";
+import { soldPacksLabel, type SoldItemCountInput } from "@pos/shared-utils";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -48,35 +45,8 @@ function formatUnitCost(value: unknown) {
   return formatPeso(amount);
 }
 
-function orderQuantityLabel(item: {
-  quantity?: number | string;
-  packPrice?: number | string | null;
-  packQuantity?: number | string | null;
-  halfPackPrice?: number | string | null;
-  halfPackQuantity?: number | string | null;
-}) {
-  const packPrice = Number(item.packPrice) || 0;
-  const packQuantity = Number(item.packQuantity) || 0;
-  const halfPackPrice = Number(item.halfPackPrice) || 0;
-  const halfPackQuantity = Number(item.halfPackQuantity) || 0;
-  const hasPack = packPrice > 0 && packQuantity > 0;
-  const hasHalf = halfPackPrice > 0 && halfPackQuantity > 0;
-  if (!hasPack && !hasHalf) return "";
-
-  return formatPriceBreakdownLabel(
-    calculatePriceBreakdown(
-      Number(item.quantity) || 0,
-      0,
-      hasPack ? packPrice : undefined,
-      hasPack ? packQuantity : undefined,
-      hasHalf ? halfPackPrice : undefined,
-      hasHalf ? halfPackQuantity : undefined,
-    ),
-  );
-}
-
-function QuantityCell({ item }: { item: Parameters<typeof orderQuantityLabel>[0] }) {
-  const label = orderQuantityLabel(item);
+function QuantityCell({ item }: { item: SoldItemCountInput }) {
+  const label = soldPacksLabel(item);
   return (
     <TableCell className="text-right">
       <div>{item.quantity}</div>

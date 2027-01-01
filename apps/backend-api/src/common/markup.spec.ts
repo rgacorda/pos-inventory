@@ -1,6 +1,6 @@
 import {
   applyMarkup,
-  belowCostPricingMessage,
+  pricingProblem,
   catalogPricingIssues,
   changeExternalUnitCost,
   changeTierMarkup,
@@ -153,7 +153,7 @@ describe('tier markup', () => {
 
   it('rejects a sell price below cost and allows zero profit', () => {
     expect(
-      belowCostPricingMessage({
+      pricingProblem({
         ...EMPTY_TIER_PRICING,
         cost: '10',
         price: '10.00',
@@ -163,7 +163,7 @@ describe('tier markup', () => {
     ).toBeNull();
 
     expect(
-      belowCostPricingMessage({
+      pricingProblem({
         ...EMPTY_TIER_PRICING,
         cost: '10',
         price: '9.99',
@@ -171,7 +171,7 @@ describe('tier markup', () => {
     ).toMatch(/Unit price cannot be below cost/);
 
     expect(
-      belowCostPricingMessage({
+      pricingProblem({
         ...EMPTY_TIER_PRICING,
         cost: '10',
         price: '10.00',

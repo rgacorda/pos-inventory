@@ -3,12 +3,16 @@
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import {
   applyMarkup,
+  bundleFormats,
   categoryKey,
   grossMargin,
+  isBundleFormat,
   marginLevel,
   markupPercent,
-  PRICE_FORMAT_LABELS,
-  PRICE_FORMATS,
+  PRICE_FORMAT_GROUPS,
+  PRICE_GROUP_LABELS,
+  priceFormatGroup,
+  priceFormatLabel,
   productPricing,
   roundMoney,
   type BulkPricingRule,
@@ -16,6 +20,7 @@ import {
   type MarginLevel,
   type MarginThresholds,
   type PriceFormat,
+  type PriceFormatGroup,
 } from "@pos/shared-utils";
 import { BulkRuleBadge, BulkRuleMenu } from "@/components/pricing/bulk-rule";
 import { MARGIN_LEVELS, MarginBadge, marginText } from "@/components/pricing/margin-badge";
@@ -168,7 +173,7 @@ export function PriceTable({
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState(ALL);
   const [supplier, setSupplier] = useState(ALL);
-  const [format, setFormat] = useState<PriceFormat | typeof ALL>(ALL);
+  const [format, setFormat] = useState<PriceFormatGroup | typeof ALL>(ALL);
   const [level, setLevel] = useState<MarginLevel | typeof ALL>(ALL);
   const [sort, setSort] = useState<Sort>(lowOnly ? "lowest" : "name");
   const [page, setPage] = useState(1);
@@ -211,7 +216,9 @@ export function PriceTable({
       if (!terms.every((term) => text.includes(term))) return [];
 
       const pricing = productPricing(product);
-      const shown = pricing.filter((entry) => format === ALL || entry.format === format);
+      const shown = pricing.filter(
+        (entry) => format === ALL || priceFormatGroup(entry.format) === format,
+      );
       if (format !== ALL && shown.length === 0) return [];
       const levels = new Set(
         shown.map((entry) => marginLevel(entry.margin, thresholds)),
@@ -250,6 +257,13 @@ export function PriceTable({
   const lastPage = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const currentPage = Math.min(page, lastPage);
   const visible = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+
+  // The column is only there for a store that bundles.
+  const columns = PRICE_FORMAT_GROUPS.filter(
+    (key) =>
+      key !== "BUNDLE" ||
+      products.some((product) => bundleFormats(product).length > 0),
+  );
 
   const editsOf = (product: PricingProduct) => {
     const typed = drafts[product.id];
@@ -332,15 +346,31 @@ export function PriceTable({
     }
   }
 
-  function priceCells(product: PricingProduct, pricing: FormatPricing[], key: PriceFormat) {
-    const entry = pricing.find((candidate) => candidate.format === key);
-    if (!entry) {
+  function priceCells(
+    product: PricingProduct,
+    pricing: FormatPricing[],
+    group: PriceFormatGroup,
+  ) {
+    const entries = pricing.filter(
+      (entry) => priceFormatGroup(entry.format) === group,
+    );
+    if (entries.length === 0) {
       return (
-        <TableCell key={key} className="text-center text-muted-foreground">
+        <TableCell key={group} className="text-center text-muted-foreground">
           —
         </TableCell>
       );
     }
+    return (
+      <TableCell key={group} className="space-y-3 align-top">
+        {entries.map((entry) => priceInputs(product, entry))}
+      </TableCell>
+    );
+  }
+
+  function priceInputs(product: PricingProduct, entry: FormatPricing) {
+    const key = entry.format;
+    const label = priceFormatLabel(key);
     const draft = drafts[product.id]?.[key];
     const edit = readEdit(entry, draft);
     const setDraft = (value: string | null) =>
@@ -351,7 +381,10 @@ export function PriceTable({
         return { ...current, [product.id]: mine };
       });
     return (
-      <TableCell key={key} className="align-top">
+      <div key={key}>
+        {isBundleFormat(key) ? (
+          <div className="mb-1 text-xs font-medium">{label}</div>
+        ) : null}
         <div className="flex items-center gap-2">
           <Input
             type="number"
@@ -359,7 +392,7 @@ export function PriceTable({
             step="0.01"
             min="0.01"
             className="h-8 w-28 text-right tabular-nums"
-            aria-label={`${PRICE_FORMAT_LABELS[key]} price of ${product.name}`}
+            aria-label={`${label} price of ${product.name}`}
             aria-invalid={!!edit?.error}
             value={draft ?? entry.price.toFixed(2)}
             onChange={(event) => setDraft(event.target.value)}
@@ -373,7 +406,7 @@ export function PriceTable({
           />
         </div>
         <MarkupInput
-          label={`${PRICE_FORMAT_LABELS[key]} markup percent of ${product.name}`}
+          label={`${label} markup percent of ${product.name}`}
           price={edit ? edit.newPrice : entry.price}
           cost={entry.cost}
           onPrice={(price) => setDraft(price == null ? null : price.toFixed(2))}
@@ -387,7 +420,7 @@ export function PriceTable({
             `${entry.quantity} pcs${entry.cost == null ? "" : `, cost ${peso(entry.cost)}`}`
           )}
         </div>
-      </TableCell>
+      </div>
     );
   }
 
@@ -431,16 +464,16 @@ export function PriceTable({
         </Select>
         <Select
           value={format}
-          onValueChange={(value) => filter(setFormat)(value as PriceFormat | typeof ALL)}
+          onValueChange={(value) => filter(setFormat)(value as PriceFormatGroup | typeof ALL)}
         >
           <SelectTrigger className="w-full sm:w-40" aria-label="Selling format">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={ALL}>All formats</SelectItem>
-            {PRICE_FORMATS.map((key) => (
+            {PRICE_FORMAT_GROUPS.map((key) => (
               <SelectItem key={key} value={key}>
-                {PRICE_FORMAT_LABELS[key]}
+                {PRICE_GROUP_LABELS[key]}
               </SelectItem>
             ))}
           </SelectContent>
@@ -517,9 +550,9 @@ export function PriceTable({
                 <TableRow>
                   <TableHead>Product</TableHead>
                   <TableHead className="text-right">Unit cost</TableHead>
-                  {PRICE_FORMATS.map((key) => (
+                  {columns.map((key) => (
                     <TableHead key={key}>
-                      {PRICE_FORMAT_LABELS[key]} price, margin, and markup
+                      {PRICE_GROUP_LABELS[key]} price, margin, and markup
                     </TableHead>
                   ))}
                   <TableHead />
@@ -548,7 +581,7 @@ export function PriceTable({
                       <TableCell className="pt-3.5 text-right align-top tabular-nums">
                         {cost > 0 ? peso(cost) : "—"}
                       </TableCell>
-                      {PRICE_FORMATS.map((key) => priceCells(product, pricing, key))}
+                      {columns.map((key) => priceCells(product, pricing, key))}
                       <TableCell className="text-right align-top">
                         <div className="flex justify-end gap-2">
                           {rowEdits.length > 0 ? (
@@ -585,7 +618,7 @@ export function PriceTable({
                 {visible.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={6}
+                      colSpan={columns.length + 3}
                       className="py-8 text-center text-muted-foreground"
                     >
                       {loading ? "Loading prices…" : "No products match."}
@@ -637,7 +670,7 @@ export function PriceTable({
                     {editsOf(product)
                       .flatMap((edit) =>
                         edit.error
-                          ? `${PRICE_FORMAT_LABELS[edit.pricing.format]} — ${edit.error}`
+                          ? `${priceFormatLabel(edit.pricing.format)} — ${edit.error}`
                           : [],
                       )
                       .join(", ")}
@@ -670,7 +703,7 @@ export function PriceTable({
                         {product.name}
                       </TableCell>
                     )}
-                    <TableCell>{PRICE_FORMAT_LABELS[pricing.format]}</TableCell>
+                    <TableCell>{priceFormatLabel(pricing.format)}</TableCell>
                     <TableCell className="text-right">{peso(pricing.price)}</TableCell>
                     <TableCell className="text-right font-semibold">
                       {peso(newPrice)}

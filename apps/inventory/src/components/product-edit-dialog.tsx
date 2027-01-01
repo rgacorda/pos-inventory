@@ -22,10 +22,12 @@ import {
   SUCCESS_MESSAGES,
 } from "@/lib/toast-utils";
 import {
-  belowCostPricingMessage,
+  pricingProblem,
   KEEP_SAVED_PRICES,
   type PriceManual,
   type TierPricingFields,
+  tierPricingFromProduct,
+  tierPricingPayload,
 } from "@pos/shared-utils";
 
 type ProductForm = TierPricingFields & {
@@ -54,6 +56,7 @@ function formFromProduct(product: Record<string, unknown>): ProductForm {
     halfPackMarkupPercentage: text(product.halfPackMarkupPercentage),
     halfPackMarkupFixed: text(product.halfPackMarkupFixed),
     halfPackPrice: text(product.halfPackPrice),
+    bundles: tierPricingFromProduct(product).bundles,
   };
 }
 
@@ -90,12 +93,12 @@ export function ProductEditDialog({
     setForm(formFromProduct(product));
   }, [open, product]);
 
-  const pricingError = form ? belowCostPricingMessage(form) : null;
+  const pricingError = form ? pricingProblem(form) : null;
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!product || !form) return;
-    const profitError = belowCostPricingMessage(form);
+    const profitError = pricingProblem(form);
     if (profitError) {
       showErrorFromException(new Error(profitError), "Pricing");
       return;
@@ -118,6 +121,7 @@ export function ProductEditDialog({
         halfPackMarkupPercentage: numberOrNull(form.halfPackMarkupPercentage),
         halfPackMarkupFixed: numberOrNull(form.halfPackMarkupFixed),
         halfPackPrice: numberOrNull(form.halfPackPrice),
+        bundles: tierPricingPayload(form).bundles,
       });
       showSuccessToast(SUCCESS_MESSAGES.UPDATED("Product"));
       onSaved({ ...product, ...(saved ?? {}), id: product.id });

@@ -1,3 +1,9 @@
+import {
+  type BundleFields,
+  tierPricingFromProduct,
+  tierPricingPayload,
+} from "@pos/shared-utils";
+
 /** Everything on the product form, as typed. */
 export interface ProductFormData {
   sku: string;
@@ -17,6 +23,7 @@ export interface ProductFormData {
   halfPackMarkupPercentage: string;
   halfPackMarkupFixed: string;
   halfPackPrice: string;
+  bundles: BundleFields[];
   addonPrice: string;
   convenienceMarkupPercentage: string;
   convenienceMarkup: string;
@@ -46,6 +53,7 @@ export const EMPTY_PRODUCT_FORM: ProductFormData = {
   halfPackMarkupPercentage: "",
   halfPackMarkupFixed: "",
   halfPackPrice: "",
+  bundles: [],
   addonPrice: "0",
   convenienceMarkupPercentage: "",
   convenienceMarkup: "0",
@@ -76,6 +84,7 @@ export function productFormFrom(product: any): ProductFormData {
     halfPackMarkupPercentage: product.halfPackMarkupPercentage?.toString() || "",
     halfPackMarkupFixed: product.halfPackMarkupFixed?.toString() || "",
     halfPackPrice: product.halfPackPrice?.toString() || "",
+    bundles: tierPricingFromProduct(product).bundles,
     addonPrice: product.addonPrice?.toString() || "0",
     convenienceMarkupPercentage: product.convenienceMarkupPercentage?.toString() || "",
     convenienceMarkup: product.convenienceMarkup?.toString() || "0",
@@ -123,6 +132,7 @@ export function productPayload(
     halfPackMarkupPercentage: formData.halfPackMarkupPercentage ? parseFloat(formData.halfPackMarkupPercentage) : null,
     halfPackMarkupFixed: formData.halfPackMarkupFixed ? parseFloat(formData.halfPackMarkupFixed) : null,
     halfPackPrice: formData.halfPackPrice ? parseFloat(formData.halfPackPrice) : null,
+    bundles: tierPricingPayload(formData).bundles,
     addonPrice: formData.addonPrice ? parseFloat(formData.addonPrice) : 0,
     convenienceMarkupPercentage: formData.convenienceMarkupPercentage ? parseFloat(formData.convenienceMarkupPercentage) : null,
     convenienceMarkup: formData.convenienceMarkup ? parseFloat(formData.convenienceMarkup) : 0,

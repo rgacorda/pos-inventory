@@ -10,5 +10,6 @@ export function loadedPricing(product: Record<string, unknown>) {
     price: amount(product.price),
     packPrice: amount(product.packPrice),
     halfPackPrice: amount(product.halfPackPrice),
+    bundles: product.bundles,
   };
 }

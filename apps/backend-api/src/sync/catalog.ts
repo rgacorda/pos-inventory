@@ -1,4 +1,5 @@
-import { ProductDto } from '@pos/shared-types';
+import { ProductBundle, ProductDto } from '@pos/shared-types';
+import { soldBundles } from '@pos/shared-utils';
 
 export type CatalogSyncMode = 'unchanged' | 'changes' | 'full';
 
@@ -18,6 +19,7 @@ export interface CatalogRow {
   halfPackQuantity?: unknown;
   halfPackMarkupPercentage?: unknown;
   halfPackMarkupFixed?: unknown;
+  bundles?: ProductBundle[] | null;
   addonPrice?: unknown;
   convenienceMarkupPercentage?: unknown;
   convenienceMarkup?: unknown;
@@ -121,6 +123,7 @@ export function toCatalogProduct(row: CatalogRow): ProductDto | null {
     halfPackQuantity: optionalInteger(row.halfPackQuantity),
     halfPackMarkupPercentage: optionalMoney(row.halfPackMarkupPercentage),
     halfPackMarkupFixed: optionalMoney(row.halfPackMarkupFixed),
+    bundles: soldBundles(row.bundles),
     addonPrice: optionalMoney(row.addonPrice),
     convenienceMarkupPercentage: optionalMoney(row.convenienceMarkupPercentage),
     convenienceMarkup: optionalMoney(row.convenienceMarkup),

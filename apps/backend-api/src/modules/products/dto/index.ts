@@ -1,10 +1,14 @@
 import {
+  ArrayMaxSize,
+  ArrayUnique,
+  IsArray,
   IsString,
   IsNumber,
   IsEnum,
   IsOptional,
   IsInt,
   IsBoolean,
+  Max,
   Min,
   IsUUID,
   ValidateIf,
@@ -12,6 +16,29 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ProductStatus } from '@pos/shared-types';
+import { MAX_BUNDLE_QUANTITY, MAX_BUNDLES, MAX_PRICE } from '@pos/shared-utils';
+
+export class ProductBundleDto {
+  @IsInt()
+  @Min(2)
+  @Max(MAX_BUNDLE_QUANTITY)
+  quantity: number;
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(MAX_PRICE)
+  price: number;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  markupPercentage?: number | null;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  markupFixed?: number | null;
+}
 
 export class CreateProductDto {
   @IsString()
@@ -71,6 +98,15 @@ export class CreateProductDto {
   @Min(0)
   @IsOptional()
   halfPackMarkupFixed?: number;
+
+  /** Replaces all of them. */
+  @IsArray()
+  @ArrayMaxSize(MAX_BUNDLES)
+  @ArrayUnique((bundle: ProductBundleDto) => bundle.quantity)
+  @ValidateNested({ each: true })
+  @Type(() => ProductBundleDto)
+  @IsOptional()
+  bundles?: ProductBundleDto[];
 
   @IsNumber()
   @Min(0)
@@ -161,6 +197,13 @@ export class ExpectedPricingDto {
   @IsNumber()
   @IsOptional()
   halfPackPrice?: number | null;
+
+  @IsArray()
+  @ArrayMaxSize(MAX_BUNDLES)
+  @ValidateNested({ each: true })
+  @Type(() => ProductBundleDto)
+  @IsOptional()
+  bundles?: ProductBundleDto[];
 }
 
 export class UpdateProductDto {
@@ -230,6 +273,15 @@ export class UpdateProductDto {
   @Min(0)
   @IsOptional()
   halfPackMarkupFixed?: number;
+
+  /** Replaces all of them. */
+  @IsArray()
+  @ArrayMaxSize(MAX_BUNDLES)
+  @ArrayUnique((bundle: ProductBundleDto) => bundle.quantity)
+  @ValidateNested({ each: true })
+  @Type(() => ProductBundleDto)
+  @IsOptional()
+  bundles?: ProductBundleDto[];
 
   @IsNumber()
   @Min(0)

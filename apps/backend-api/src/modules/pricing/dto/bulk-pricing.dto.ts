@@ -11,6 +11,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -20,19 +21,23 @@ import {
 import {
   ADJUSTMENT_TYPES,
   BULK_PRICING_RULES,
+  FIXED_FORMATS,
+  MAX_BUNDLES,
   MAX_PRICE,
-  PRICE_FORMATS,
+  PRICE_FORMAT_GROUPS,
+  PRICE_FORMAT_PATTERN,
 } from '@pos/shared-utils';
 import type {
   AdjustmentType,
   BulkPricingRule,
   PriceFormat,
+  PriceFormatGroup,
 } from '@pos/shared-utils';
 
 const MONEY = { maxDecimalPlaces: 2 };
 
 export class BulkPriceDto {
-  @IsIn(PRICE_FORMATS)
+  @Matches(PRICE_FORMAT_PATTERN)
   format: PriceFormat;
 
   /** Price, cost, and new price exactly as the preview showed them. */
@@ -60,7 +65,7 @@ export class BulkProductDto {
 
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayMaxSize(PRICE_FORMATS.length)
+  @ArrayMaxSize(FIXED_FORMATS.length + MAX_BUNDLES)
   @ArrayUnique((price: BulkPriceDto) => price.format)
   @ValidateNested({ each: true })
   @Type(() => BulkPriceDto)
@@ -86,8 +91,8 @@ export class ApplyAdjustmentDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayUnique()
-  @IsIn(PRICE_FORMATS, { each: true })
-  formats: PriceFormat[];
+  @IsIn(PRICE_FORMAT_GROUPS, { each: true })
+  formats: PriceFormatGroup[];
 
   @IsArray()
   @ArrayMinSize(1)

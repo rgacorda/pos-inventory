@@ -19,6 +19,18 @@ export interface BaseEntity {
 }
 
 /**
+ * A number of pieces the store sells together at its own price, such as 8.
+ * Comes on top of the pack and the half-pack.
+ */
+export interface ProductBundle {
+  quantity: number;
+  /** For all the pieces together. */
+  price: number;
+  markupPercentage?: number | null;
+  markupFixed?: number | null;
+}
+
+/**
  * Product entity
  */
 export interface Product extends BaseEntity {
@@ -35,6 +47,7 @@ export interface Product extends BaseEntity {
   halfPackQuantity?: number;
   halfPackMarkupPercentage?: number;
   halfPackMarkupFixed?: number;
+  bundles?: ProductBundle[];
   cost?: number;
   taxRate: number;
   addonPrice?: number; // Optional add-on fee (e.g., refrigeration)
@@ -134,6 +147,9 @@ export interface OrderItem {
   packQuantity?: number;
   halfPackPrice?: number;
   halfPackQuantity?: number;
+  bundles?: ProductBundle[];
+  /** Price of one loose piece. unitPrice is the average of the whole line. */
+  piecePrice?: number;
 }
 
 /**

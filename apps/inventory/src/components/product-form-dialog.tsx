@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { format } from "date-fns";
 import { Check, ChevronsUpDown, Plus } from "lucide-react";
 import {
-  belowCostPricingMessage,
+  pricingProblem,
   KEEP_SAVED_PRICES,
   type PriceManual,
 } from "@pos/shared-utils";
@@ -104,7 +104,7 @@ function ProductForm({
     product.editHistory,
     product.editHistoryDismissedAt,
   );
-  const pricingError = belowCostPricingMessage(form);
+  const pricingError = pricingProblem(form);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();

@@ -13,13 +13,15 @@ import {
   fieldsFromDeliveryItemPricing,
   tierPricingPayload,
 } from "@/lib/delivery-item-pricing";
+import type { ProductBundle } from "@pos/shared-types";
 import {
-  belowCostPricingMessage,
+  type BundleFields,
   formatStockQuantity,
   isUnlimitedStock,
   wholeStockUnits,
   KEEP_SAVED_PRICES,
   PriceManual,
+  pricingProblem,
   TRACK_COST,
 } from "@pos/shared-utils";
 import { Button } from "@/components/ui/button";
@@ -113,6 +115,7 @@ interface DeliveryItem {
   packMarkupFixed?: number | null;
   halfPackMarkupPercentage?: number | null;
   halfPackMarkupFixed?: number | null;
+  bundleOverrides?: ProductBundle[];
   packInfo?: {
     type: "PACK" | "HALF_PACK";
     packs: number;
@@ -144,6 +147,7 @@ interface Product {
   halfPackQuantity?: number;
   halfPackMarkupPercentage?: number;
   halfPackMarkupFixed?: number;
+  bundles?: ProductBundle[];
   status: string;
   supplierId?: string | null;
   supplier?: { id: string; name: string } | null;
@@ -213,6 +217,7 @@ export default function EditDeliveryPage() {
     halfPackQuantity: "",
     halfPackMarkupPercentage: "",
     halfPackMarkupFixed: "",
+    bundles: [] as BundleFields[],
     cost: "",
     markupPercentage: "",
     markupFixed: "",
@@ -426,7 +431,7 @@ export default function EditDeliveryPage() {
   const previewSellingPrice = parseFloat(itemFormData.sellingPrice) || 0;
   const itemPricingError = itemFormData.isFree
     ? null
-    : belowCostPricingMessage(fieldsFromDeliveryItemPricing(itemFormData), previewUnitCost);
+    : pricingProblem(fieldsFromDeliveryItemPricing(itemFormData), previewUnitCost);
 
   function resetProductForm() {
     setProductPriceManual(TRACK_COST);
@@ -444,6 +449,7 @@ export default function EditDeliveryPage() {
       halfPackQuantity: "",
       halfPackMarkupPercentage: "",
       halfPackMarkupFixed: "",
+      bundles: [],
       cost: "",
       markupPercentage: "",
       markupFixed: "",
@@ -547,7 +553,7 @@ export default function EditDeliveryPage() {
     const updateProductCost = !isFree;
     const pricingFields = fieldsFromDeliveryItemPricing(itemFormData);
     if (!isFree) {
-      const pricingError = belowCostPricingMessage(pricingFields, unitCost);
+      const pricingError = pricingProblem(pricingFields, unitCost);
       if (pricingError) {
         showErrorToast(pricingError);
         return;
@@ -588,7 +594,7 @@ export default function EditDeliveryPage() {
       showErrorToast("Selling price is required");
       return;
     }
-    const pricingError = belowCostPricingMessage(productFormData);
+    const pricingError = pricingProblem(productFormData);
     if (pricingError) {
       showErrorToast(pricingError);
       return;
@@ -1431,6 +1437,7 @@ export default function EditDeliveryPage() {
                 fields={fieldsFromDeliveryItemPricing(itemFormData)}
                 manual={itemPriceManual}
                 unitCost={previewUnitCost}
+                bundlePricesOnly
                 onChange={(fields, manual) => {
                   setItemPriceManual(manual);
                   setItemFormData((prev) => ({

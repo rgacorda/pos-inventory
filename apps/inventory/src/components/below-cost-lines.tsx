@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import type { ProductBundle } from "@pos/shared-types";
 import { catalogPricingIssues } from "@pos/shared-utils";
 import { OrderDetailsDialog } from "@/components/order-details";
 import { ProductEditDialog } from "@/components/product-edit-dialog";
@@ -371,6 +372,7 @@ export interface CatalogProductPrice {
   packPrice?: number | string | null;
   halfPackQuantity?: number | string | null;
   halfPackPrice?: number | string | null;
+  bundles?: ProductBundle[];
 }
 
 /** Current catalog prices that are below the saved cost. */

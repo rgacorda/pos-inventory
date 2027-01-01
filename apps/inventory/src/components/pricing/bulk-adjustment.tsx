@@ -8,8 +8,10 @@ import {
   categoryKey,
   isLargeIncrease,
   LARGE_INCREASE_PERCENT,
-  PRICE_FORMAT_LABELS,
-  PRICE_FORMATS,
+  PRICE_FORMAT_GROUPS,
+  PRICE_GROUP_LABELS,
+  priceFormatGroup,
+  priceFormatLabel,
   productPricing,
   roundMoney,
   simpleAverageMargin,
@@ -18,7 +20,7 @@ import {
   type FormatPricing,
   type MarginThresholds,
   type PriceAdjustment,
-  type PriceFormat,
+  type PriceFormatGroup,
 } from "@pos/shared-utils";
 import { BulkRuleBadge } from "@/components/pricing/bulk-rule";
 import { MarginBadge, marginText } from "@/components/pricing/margin-badge";
@@ -133,7 +135,7 @@ export function BulkAdjustment({
 }) {
   const [method, setMethod] = useState("PERCENT_UP");
   const [value, setValue] = useState("");
-  const [formats, setFormats] = useState<PriceFormat[]>([...PRICE_FORMATS]);
+  const [formats, setFormats] = useState<PriceFormatGroup[]>([...PRICE_FORMAT_GROUPS]);
   const [includeInactive, setIncludeInactive] = useState(false);
   const [minimum, setMinimum] = useState(String(thresholds.low));
   const [unselected, setUnselected] = useState<Set<string>>(new Set());
@@ -171,7 +173,7 @@ export function BulkAdjustment({
       if (categoryKey(product.category) !== category) return [];
       if (!includeInactive && product.status !== "ACTIVE") return [];
       const prices = productPricing(product).filter((entry) =>
-        formats.includes(entry.format),
+        formats.includes(priceFormatGroup(entry.format)),
       );
       if (prices.length === 0) return [];
       const selected =
@@ -481,19 +483,19 @@ export function BulkAdjustment({
           </div>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 sm:col-span-2 lg:col-span-4">
             <span className="text-sm font-medium">Prices to change</span>
-            {PRICE_FORMATS.map((key) => (
+            {PRICE_FORMAT_GROUPS.map((key) => (
               <Label key={key} className="font-normal">
                 <Checkbox
                   checked={formats.includes(key)}
                   onCheckedChange={(on) =>
                     setFormats(
-                      PRICE_FORMATS.filter((entry) =>
+                      PRICE_FORMAT_GROUPS.filter((entry) =>
                         entry === key ? on === true : formats.includes(entry),
                       ),
                     )
                   }
                 />
-                {PRICE_FORMAT_LABELS[key]}
+                {PRICE_GROUP_LABELS[key]}
               </Label>
             ))}
             <Label className="font-normal sm:ml-auto">
@@ -668,7 +670,7 @@ export function BulkAdjustment({
                                 </TableCell>
                               </>
                             ) : null}
-                            <TableCell>{PRICE_FORMAT_LABELS[line.current.format]}</TableCell>
+                            <TableCell>{priceFormatLabel(line.current.format)}</TableCell>
                             <TableCell className="text-right tabular-nums">
                               {peso(line.current.price)}
                             </TableCell>
@@ -770,7 +772,7 @@ export function BulkAdjustment({
             <dd className="font-medium">
               {adjustment ? adjustmentLabel(adjustment) : ""} (
               {formats
-                .map((key) => PRICE_FORMAT_LABELS[key].toLowerCase())
+                .map((key) => PRICE_GROUP_LABELS[key].toLowerCase())
                 .join(", ")}
               )
             </dd>

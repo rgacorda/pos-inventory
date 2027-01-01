@@ -33,6 +33,8 @@ import {
 import { TerminalEntity } from '../../entities/terminal.entity';
 import { CreateOrderDto, CreateOrderItemDto, UpdateOrderDto, ExchangeOrderDto } from './dto';
 import { UserRole, OrderStatus, PaymentStatus } from '@pos/shared-types';
+import type { ProductBundle } from '@pos/shared-types';
+import { soldBundles } from '@pos/shared-utils';
 import { requireOrganizationId } from '../../common/organization-scope';
 import {
   capReturnedLines,
@@ -654,6 +656,8 @@ export class OrdersService {
         packQuantity?: number;
         halfPackPrice?: number;
         halfPackQuantity?: number;
+        bundles?: ProductBundle[];
+        piecePrice?: number;
       }
     >();
     if (ids.length === 0) return pricing;
@@ -666,6 +670,8 @@ export class OrdersService {
         packQuantity: true,
         halfPackPrice: true,
         halfPackQuantity: true,
+        bundles: true,
+        price: true,
       },
     });
 
@@ -678,6 +684,12 @@ export class OrdersService {
         ...(packPrice > 0 && packQuantity > 0 ? { packPrice, packQuantity } : {}),
         ...(halfPackPrice > 0 && halfPackQuantity > 0
           ? { halfPackPrice, halfPackQuantity }
+          : {}),
+        ...(product.bundles.length > 0
+          ? {
+              bundles: soldBundles(product.bundles),
+              piecePrice: Number(product.price),
+            }
           : {}),
       });
     }

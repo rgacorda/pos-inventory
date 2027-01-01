@@ -2,16 +2,22 @@
 
 import { Minus, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import type { ProductBundle } from "@pos/shared-types";
 import {
+  bundleLabel,
   calculatePriceBreakdown,
   formatPriceBreakdownLabel,
+  soldBundles,
 } from "@pos/shared-utils";
 
 export interface SaleQuantitySource {
+  /** Price of one piece. */
+  price: number;
   packPrice?: number | null;
   packQuantity?: number | null;
   halfPackPrice?: number | null;
   halfPackQuantity?: number | null;
+  bundles?: ProductBundle[] | null;
 }
 
 function tierSize(price?: number | null, quantity?: number | null): number {
@@ -20,34 +26,42 @@ function tierSize(price?: number | null, quantity?: number | null): number {
   return amount > 0 && size > 0 ? size : 0;
 }
 
+function breakdownOf(quantity: number, source: SaleQuantitySource) {
+  const packQty = tierSize(source.packPrice, source.packQuantity);
+  const halfQty = tierSize(source.halfPackPrice, source.halfPackQuantity);
+  return calculatePriceBreakdown(
+    quantity,
+    source.price,
+    packQty ? Number(source.packPrice) : undefined,
+    packQty || undefined,
+    halfQty ? Number(source.halfPackPrice) : undefined,
+    halfQty || undefined,
+    source.bundles,
+  );
+}
+
 /**
- * Add one pack, half-pack, or piece.
+ * Add one pack, half-pack, bundle of that many pieces, or piece.
  * The dialog starts at one piece. The first pack or half-pack replaces that
  * piece so a single tap sells the bundle, not the bundle plus a loose item.
  */
 export function addSaleTier(
   current: string,
-  tier: "pack" | "half" | "piece",
+  tier: "pack" | "half" | "piece" | number,
   source: SaleQuantitySource,
 ): string {
   const qty = Math.max(0, parseInt(current, 10) || 0);
-  const packQty = tierSize(source.packPrice, source.packQuantity);
-  const halfQty = tierSize(source.halfPackPrice, source.halfPackQuantity);
-  const breakdown = calculatePriceBreakdown(
-    qty,
-    0,
-    packQty ? Number(source.packPrice) : undefined,
-    packQty || undefined,
-    halfQty ? Number(source.halfPackPrice) : undefined,
-    halfQty || undefined,
-  );
-
   if (tier === "piece") return String(Math.max(1, qty + 1));
 
-  const size = tier === "pack" ? packQty : halfQty;
+  const size =
+    tier === "pack"
+      ? tierSize(source.packPrice, source.packQuantity)
+      : tier === "half"
+        ? tierSize(source.halfPackPrice, source.halfPackQuantity)
+        : tier;
   if (!size) return String(Math.max(1, qty + 1));
-  const untouchedPiece =
-    breakdown.packs === 0 && breakdown.halfPacks === 0 && breakdown.units === 1;
+  const { packs, halfPacks, units } = breakdownOf(qty, source);
+  const untouchedPiece = packs === 0 && halfPacks === 0 && units === 1 && qty === 1;
   if (untouchedPiece) return String(size);
   return String(qty + size);
 }
@@ -65,14 +79,7 @@ export function saleQuantityStep(
   const qty = parseInt(current, 10) || 0;
   const packQty = tierSize(source.packPrice, source.packQuantity);
   const halfQty = tierSize(source.halfPackPrice, source.halfPackQuantity);
-  const breakdown = calculatePriceBreakdown(
-    qty,
-    0,
-    packQty ? Number(source.packPrice) : undefined,
-    packQty || undefined,
-    halfQty ? Number(source.halfPackPrice) : undefined,
-    halfQty || undefined,
-  );
+  const breakdown = breakdownOf(qty, source);
 
   if (direction === "up") return String(qty + 1);
   if (direction === "down") {
@@ -87,7 +94,7 @@ export function saleQuantityStep(
   return String(Math.max(1, qty - 1));
 }
 
-interface SaleQuantityPickerProps extends SaleQuantitySource {
+interface SaleQuantityPickerProps extends Omit<SaleQuantitySource, "price"> {
   quantity: string;
   onChange: (next: string) => void;
   unitPrice: number;
@@ -101,22 +108,24 @@ export function SaleQuantityPicker({
   packQuantity,
   halfPackPrice,
   halfPackQuantity,
+  bundles,
 }: SaleQuantityPickerProps) {
   const qty = Math.max(0, parseInt(quantity, 10) || 0);
   const packQty = tierSize(packPrice, packQuantity);
   const halfQty = tierSize(halfPackPrice, halfPackQuantity);
-  const breakdown = calculatePriceBreakdown(
-    qty,
-    unitPrice,
-    packQty ? Number(packPrice) : undefined,
-    packQty || undefined,
-    halfQty ? Number(halfPackPrice) : undefined,
-    halfQty || undefined,
-  );
-  const hasTiers = packQty > 0 || halfQty > 0;
+  const otherSizes = soldBundles(bundles);
+  const source = {
+    price: unitPrice,
+    packPrice,
+    packQuantity,
+    halfPackPrice,
+    halfPackQuantity,
+    bundles,
+  };
+  const breakdown = breakdownOf(qty, source);
+  const hasTiers = packQty > 0 || halfQty > 0 || otherSizes.length > 0;
   const label = formatPriceBreakdownLabel(breakdown);
 
-  const source = { packPrice, packQuantity, halfPackPrice, halfPackQuantity };
   const step = (delta: number) => {
     onChange(String(Math.max(1, qty + delta)));
   };
@@ -145,6 +154,22 @@ export function SaleQuantityPicker({
           removeDisabled={breakdown.halfPacks <= 0}
         />
       )}
+      {otherSizes.map(({ quantity: size, price }) => {
+        const count =
+          breakdown.bundles.find((bundle) => bundle.quantity === size)?.count ?? 0;
+        return (
+          <TierRow
+            key={size}
+            label={bundleLabel(size)}
+            detail={`${size} pcs · ₱${price.toFixed(2)}`}
+            count={count}
+            activeClassName="border-violet-400 bg-violet-50"
+            onAdd={() => onChange(addSaleTier(quantity, size, source))}
+            onRemove={() => step(-size)}
+            removeDisabled={count <= 0}
+          />
+        );
+      })}
       <TierRow
         label={hasTiers ? "Piece" : "Quantity"}
         detail={hasTiers ? `₱${unitPrice.toFixed(2)} each` : undefined}

@@ -1,17 +1,24 @@
 "use client";
 
+import { Plus, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import {
-  belowCostPricingMessage,
+  bundleLabel,
+  bundleQuantity,
+  changeBundle,
   changeTierMarkup,
   changeTierPrice,
   changeTierQuantity,
   changeUnitCost,
+  EMPTY_BUNDLE,
+  MAX_BUNDLES,
   parsePricingNumber,
   PriceManual,
   PriceTierKey,
+  pricingProblem,
   pricingUnitCost,
   roundMoney,
   TierPricingFields,
@@ -91,6 +98,7 @@ export function TierMarkupSection({
   showCostInput = false,
   costRequired = false,
   priceRequired = false,
+  bundlePricesOnly = false,
   onChange,
 }: {
   idPrefix: string;
@@ -101,12 +109,14 @@ export function TierMarkupSection({
   showCostInput?: boolean;
   costRequired?: boolean;
   priceRequired?: boolean;
+  /** A delivery can reprice bundles. They are added and removed on the product. */
+  bundlePricesOnly?: boolean;
   onChange: (fields: TierPricingFields, manual: PriceManual) => void;
 }) {
   const effectiveUnitCost = showCostInput
     ? parsePricingNumber(fields.cost)
     : unitCost ?? 0;
-  const pricingError = belowCostPricingMessage(fields, effectiveUnitCost);
+  const pricingError = pricingProblem(fields, effectiveUnitCost);
 
   const emit = (result: { fields: TierPricingFields; manual: PriceManual }) => {
     onChange(result.fields, result.manual);
@@ -223,8 +233,130 @@ export function TierMarkupSection({
         unitCost={effectiveUnitCost}
         onChange={onChange}
       />
+      {bundlePricesOnly && fields.bundles.length === 0 ? null : (
+        <Bundles
+          idPrefix={idPrefix}
+          fields={fields}
+          unitCost={effectiveUnitCost}
+          pricesOnly={bundlePricesOnly}
+          onChange={(next) => onChange(next, manual)}
+        />
+      )}
 
       {pricingError && <p className="text-sm text-red-600">{pricingError}</p>}
+    </div>
+  );
+}
+
+/** Sizes besides the pack and the half-pack, such as by 8. */
+function Bundles({
+  idPrefix,
+  fields,
+  unitCost,
+  pricesOnly,
+  onChange,
+}: {
+  idPrefix: string;
+  fields: TierPricingFields;
+  unitCost: number;
+  pricesOnly: boolean;
+  onChange: (fields: TierPricingFields) => void;
+}) {
+  const { bundles } = fields;
+  return (
+    <div className="rounded-md border p-3 space-y-3">
+      <div>
+        <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+          Bundles (optional)
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {pricesOnly
+            ? "To add or remove a bundle, edit the product."
+            : "Other sizes you bundle yourself, such as by 6, by 8, or by 12, each with its own price."}
+        </p>
+      </div>
+      {bundles.map((bundle, index) => {
+        const quantity = bundleQuantity(bundle);
+        const name = quantity ? bundleLabel(quantity) : `Bundle ${index + 1}`;
+        const prefix = `${idPrefix}-bundle-${index}`;
+        const input = (
+          key: "quantity" | "markupPercentage" | "markupFixed" | "price",
+          label: string,
+          placeholder: string,
+        ) => (
+          <div className="space-y-1">
+            <Label htmlFor={`${prefix}-${key}`}>{label}</Label>
+            <Input
+              id={`${prefix}-${key}`}
+              type="number"
+              min={key === "quantity" ? "2" : "0"}
+              step={key === "quantity" ? "1" : "0.01"}
+              value={bundle[key]}
+              disabled={pricesOnly && key === "quantity"}
+              onChange={(event) =>
+                onChange(
+                  changeBundle(fields, index, { [key]: event.target.value }, unitCost),
+                )
+              }
+              placeholder={placeholder}
+            />
+          </div>
+        );
+        return (
+          <div
+            key={index}
+            role="group"
+            aria-label={name}
+            className="space-y-3 border-t pt-3"
+          >
+            <div className="flex min-h-8 items-center justify-between">
+              <p className="text-sm font-medium">{name}</p>
+              {pricesOnly ? null : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Remove ${name}`}
+                  onClick={() =>
+                    onChange({
+                      ...fields,
+                      bundles: bundles.filter((_, at) => at !== index),
+                    })
+                  }
+                >
+                  <X className="h-4 w-4" />
+                  Remove
+                </Button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              {input("quantity", "Pieces", "8")}
+              {input("markupPercentage", "Markup (%)", "10")}
+              {input("markupFixed", "Fixed markup (₱)", "5.00")}
+              {input("price", "Sell price", "0.00")}
+            </div>
+            {quantity > 0 && (bundle.price !== "" || unitCost > 0) && (
+              <TierSummary
+                label="Bundle"
+                quantity={quantity}
+                unitCost={unitCost}
+                sellPrice={parsePricingNumber(bundle.price)}
+              />
+            )}
+          </div>
+        );
+      })}
+      {pricesOnly || bundles.length >= MAX_BUNDLES ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => onChange({ ...fields, bundles: [...bundles, EMPTY_BUNDLE] })}
+        >
+          <Plus className="h-4 w-4" />
+          Add bundle
+        </Button>
+      )}
     </div>
   );
 }

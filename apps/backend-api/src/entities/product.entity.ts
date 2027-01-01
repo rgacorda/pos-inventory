@@ -1,4 +1,5 @@
 import { ProductStatus } from '@pos/shared-types';
+import type { ProductBundle } from '@pos/shared-types';
 import type { BulkPricingRule } from '@pos/shared-utils';
 import {
   Entity,
@@ -60,6 +61,10 @@ export class ProductEntity {
 
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   halfPackMarkupFixed: number;
+
+  /** Other sizes sold at their own price, such as by 8, smallest first. */
+  @Column({ type: 'jsonb', default: [] })
+  bundles: ProductBundle[];
 
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   cost: number;

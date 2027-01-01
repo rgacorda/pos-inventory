@@ -3,12 +3,13 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   categoryKey,
-  PRICE_FORMAT_LABELS,
-  PRICE_FORMATS,
+  PRICE_FORMAT_GROUPS,
+  PRICE_GROUP_LABELS,
+  priceFormatGroup,
   productPricing,
   summarizeMargins,
   type MarginThresholds,
-  type PriceFormat,
+  type PriceFormatGroup,
   type ProductSales,
 } from "@pos/shared-utils";
 import { MarginBadge } from "@/components/pricing/margin-badge";
@@ -51,7 +52,7 @@ export function CategoryMargins({
   /** Only for people who may change prices in bulk. */
   onAdjust?: (category: string) => void;
 }) {
-  const [format, setFormat] = useState<PriceFormat | typeof ALL>(ALL);
+  const [format, setFormat] = useState<PriceFormatGroup | typeof ALL>(ALL);
   const [activeOnly, setActiveOnly] = useState(true);
   const [days, setDays] = useState(30);
   const [sales, setSales] = useState<Map<string, ProductSales> | null>(null);
@@ -79,7 +80,7 @@ export function CategoryMargins({
     for (const product of products) {
       if (activeOnly && product.status !== "ACTIVE") continue;
       const prices = productPricing(product).filter(
-        (entry) => format === ALL || entry.format === format,
+        (entry) => format === ALL || priceFormatGroup(entry.format) === format,
       );
       if (format !== ALL && prices.length === 0) continue;
       const key = categoryKey(product.category);
@@ -123,16 +124,16 @@ export function CategoryMargins({
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <Select
           value={format}
-          onValueChange={(value) => setFormat(value as PriceFormat | typeof ALL)}
+          onValueChange={(value) => setFormat(value as PriceFormatGroup | typeof ALL)}
         >
           <SelectTrigger className="w-full sm:w-40" aria-label="Selling format">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={ALL}>All formats</SelectItem>
-            {PRICE_FORMATS.map((key) => (
+            {PRICE_FORMAT_GROUPS.map((key) => (
               <SelectItem key={key} value={key}>
-                {PRICE_FORMAT_LABELS[key]}
+                {PRICE_GROUP_LABELS[key]}
               </SelectItem>
             ))}
           </SelectContent>

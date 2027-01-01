@@ -1,6 +1,11 @@
 import { randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
-import { formatPricing, PRICE_FORMATS, PricedProduct } from '@pos/shared-utils';
+import {
+  bundleFormats,
+  FIXED_FORMATS,
+  formatPricing,
+  PricedProduct,
+} from '@pos/shared-utils';
 import {
   PriceChange,
   PriceChangeMethod,
@@ -17,12 +22,18 @@ export function pricingOf(product: PricedProduct): PricedProduct {
     packPrice: product.packPrice,
     halfPackQuantity: product.halfPackQuantity,
     halfPackPrice: product.halfPackPrice,
+    bundles: product.bundles,
   };
 }
 
 /** What changed between two versions of a product, one entry per format. */
 export function priceDifferences(before: PricedProduct, after: PricedProduct) {
-  return PRICE_FORMATS.flatMap((format) => {
+  const formats = new Set([
+    ...FIXED_FORMATS,
+    ...bundleFormats(before),
+    ...bundleFormats(after),
+  ]);
+  return [...formats].flatMap((format) => {
     const from = formatPricing(before, format);
     const to = formatPricing(after, format);
     if ((from?.price ?? null) === (to?.price ?? null)) return [];

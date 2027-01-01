@@ -12,10 +12,12 @@ import { ProductEntity } from '../../entities/product.entity';
 import { Supplier } from '../../entities/supplier.entity';
 import { InventoryReturnsService } from '../inventory-returns/inventory-returns.service';
 import { UserRole } from '@pos/shared-types';
+import type { ProductBundle } from '@pos/shared-types';
 import {
   applyMarkup,
-  belowCostPricingMessage,
+  pricingProblem,
   roundMoney,
+  tierPricingFromProduct,
 } from '@pos/shared-utils';
 import { batchStockMoves, toStockUnits } from '../../common/stock-quantity';
 import {
@@ -54,6 +56,12 @@ function linePricingKey(item: object) {
       'halfPackMarkupPercentage',
       'halfPackMarkupFixed',
     ].map((key) => amount(line[key])),
+    ((line.bundleOverrides as ProductBundle[]) ?? []).map((bundle) => [
+      bundle.quantity,
+      bundle.price,
+      bundle.markupPercentage ?? null,
+      bundle.markupFixed ?? null,
+    ]),
   ]);
 }
 
@@ -499,6 +507,7 @@ export class InventoryDeliveriesService {
       packMarkupFixed?: number | null;
       halfPackMarkupPercentage?: number | null;
       halfPackMarkupFixed?: number | null;
+      bundleOverrides?: ProductBundle[];
     }>,
     organizationId: string,
     supplierId: string | null,
@@ -652,6 +661,7 @@ export class InventoryDeliveriesService {
       packMarkupFixed?: number | null;
       halfPackMarkupPercentage?: number | null;
       halfPackMarkupFixed?: number | null;
+      bundleOverrides?: ProductBundle[];
     }>,
     skipCost = false,
     deliveryId: string | null = null,
@@ -690,6 +700,7 @@ export class InventoryDeliveriesService {
       patch.halfPackPrice = product.halfPackPrice;
       patch.halfPackMarkupPercentage = product.halfPackMarkupPercentage;
       patch.halfPackMarkupFixed = product.halfPackMarkupFixed;
+      patch.bundles = product.bundles;
     }
 
     if (Object.keys(patch).length === 0) return;
@@ -713,6 +724,8 @@ export class InventoryDeliveriesService {
    * A sell price sent on the line is what the form showed. Markup fields
    * are saved too, so the next cost change can recalculate from the same
    * percent or fixed amount. Null clears a pack, half-pack, or markup.
+   * Bundles are added and removed on the product only, so a delivery saved
+   * before one was added cannot remove it again.
    */
   private applyCostSync(
     product: ProductEntity,
@@ -731,6 +744,7 @@ export class InventoryDeliveriesService {
       packMarkupFixed?: number | null;
       halfPackMarkupPercentage?: number | null;
       halfPackMarkupFixed?: number | null;
+      bundleOverrides?: ProductBundle[];
     },
   ) {
     if (!(item.updateProductCost && !item.isFree && item.unitCost != null)) {
@@ -803,32 +817,31 @@ export class InventoryDeliveriesService {
       product.halfPackPrice = (computed > 0 ? computed : null) as any;
     }
 
-    if (this.itemSetsSellingPrices(item)) {
-      const message = belowCostPricingMessage(
-        {
-          cost: String(product.cost ?? ''),
-          price: product.price == null ? '' : String(product.price),
-          markupPercentage: '',
-          markupFixed: '',
-          packQuantity: product.packQuantity ? String(product.packQuantity) : '',
-          packMarkupPercentage: '',
-          packMarkupFixed: '',
-          packPrice:
-            product.packPrice != null && Number(product.packPrice) > 0
-              ? String(product.packPrice)
-              : '',
-          halfPackQuantity: product.halfPackQuantity
-            ? String(product.halfPackQuantity)
-            : '',
-          halfPackMarkupPercentage: '',
-          halfPackMarkupFixed: '',
-          halfPackPrice:
-            product.halfPackPrice != null && Number(product.halfPackPrice) > 0
-              ? String(product.halfPackPrice)
-              : '',
-        },
-        Number(product.cost) || 0,
+    product.bundles = product.bundles.map((bundle) => {
+      const typed = item.bundleOverrides?.find(
+        ({ quantity }) => quantity === bundle.quantity,
       );
+      const { quantity, markupPercentage, markupFixed } = typed ?? bundle;
+      const followsCost = Number(markupPercentage) || Number(markupFixed);
+      const price =
+        Number(typed?.price) ||
+        (followsCost
+          ? applyMarkup(
+              Number(product.cost) * quantity,
+              markupPercentage,
+              markupFixed,
+            )
+          : bundle.price);
+      return {
+        quantity,
+        price: roundMoney(Number(price)),
+        markupPercentage: markupPercentage ?? null,
+        markupFixed: markupFixed ?? null,
+      };
+    });
+
+    if (this.itemSetsSellingPrices(item)) {
+      const message = pricingProblem(tierPricingFromProduct(product));
       if (message) {
         throw new BadRequestException(message);
       }
@@ -851,6 +864,7 @@ export class InventoryDeliveriesService {
   }
 
   private itemSetsSellingPrices(item: {
+    bundleOverrides?: ProductBundle[];
     priceOverride?: number;
     packPriceOverride?: number | null;
     halfPackPriceOverride?: number | null;
@@ -862,6 +876,7 @@ export class InventoryDeliveriesService {
       item.priceOverride !== undefined ||
       item.packPriceOverride !== undefined ||
       item.halfPackPriceOverride !== undefined ||
+      item.bundleOverrides !== undefined ||
       item.markupPercentage !== undefined ||
       item.packMarkupPercentage !== undefined ||
       item.halfPackMarkupPercentage !== undefined

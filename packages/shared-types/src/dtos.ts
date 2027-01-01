@@ -1,4 +1,5 @@
 import { OrderStatus, PaymentMethod, PaymentStatus, SyncStatus } from "./enums";
+import { ProductBundle } from "./entities";
 
 /**
  * DTO for creating an order item
@@ -169,6 +170,7 @@ export interface ProductDto {
   halfPackQuantity?: number;
   halfPackMarkupPercentage?: number;
   halfPackMarkupFixed?: number;
+  bundles?: ProductBundle[];
   addonPrice?: number;
   convenienceMarkupPercentage?: number;
   convenienceMarkup?: number;

@@ -1,16 +1,19 @@
 import { BadRequestException } from '@nestjs/common';
 import {
+  bundleFormatQuantity,
+  FixedFormat,
   formatPricing,
+  isBundleFormat,
   markupForPrice,
   PRICE_FORMAT_FIELDS,
-  PRICE_FORMAT_LABELS,
   PriceFormat,
+  priceFormatLabel,
 } from '@pos/shared-utils';
 import { ProductEntity } from '../../entities/product.entity';
 
 /** Names used by the product's own edit log, shown in Review. */
-const EDIT_LABELS: Record<
-  PriceFormat,
+const FIXED_EDIT_LABELS: Record<
+  FixedFormat,
   { price: string; percent: string; fixed: string }
 > = {
   UNIT: {
@@ -30,12 +33,22 @@ const EDIT_LABELS: Record<
   },
 };
 
+function editLabels(format: PriceFormat) {
+  if (!isBundleFormat(format)) return FIXED_EDIT_LABELS[format];
+  const label = priceFormatLabel(format);
+  return {
+    price: `${label} price`,
+    percent: `${label} markup %`,
+    fixed: `${label} fixed markup`,
+  };
+}
+
 export const peso = (value: unknown) =>
   Number(value) ? `₱${Number(value).toFixed(2)}` : '—';
 const percent = (value: unknown) => (Number(value) ? `${Number(value)}%` : '—');
 
 export const formatLabel = (format: PriceFormat) =>
-  PRICE_FORMAT_LABELS[format].toLowerCase();
+  priceFormatLabel(format).toLowerCase();
 
 /**
  * The fields to write for new selling prices: the prices and the markup that
@@ -45,7 +58,8 @@ export function priceEdit(
   product: ProductEntity,
   prices: Map<PriceFormat, number>,
 ) {
-  const patch: Record<string, number | null> = {};
+  const patch: Record<string, unknown> = {};
+  let bundles = product.bundles ?? [];
   const edits: Array<{ label: string; from: string; to: string }> = [];
   for (const [format, price] of prices) {
     const current = formatPricing(product, format)!;
@@ -55,29 +69,36 @@ export function priceEdit(
         `The ${formatLabel(format)} price of ${product.name} cannot be below its cost of ${peso(current.cost)}.`,
       );
     }
-    const fields = PRICE_FORMAT_FIELDS[format];
-    const labels = EDIT_LABELS[format];
-    const markup = markupForPrice(price, current.cost, {
-      markupPercentage: product[fields.markupPercentage],
-      markupFixed: product[fields.markupFixed],
-    });
+    const fields = isBundleFormat(format) ? null : PRICE_FORMAT_FIELDS[format];
+    const quantity = isBundleFormat(format) ? bundleFormatQuantity(format) : 0;
+    const before = fields
+      ? {
+          markupPercentage: product[fields.markupPercentage],
+          markupFixed: product[fields.markupFixed],
+        }
+      : bundles.find((bundle) => bundle.quantity === quantity)!;
+    const labels = editLabels(format);
+    const markup = markupForPrice(price, current.cost, before);
     const track = (label: string, from: string, to: string) => {
       if (from !== to) edits.push({ label, from, to });
     };
     track(labels.price, peso(current.price), peso(price));
     track(
       labels.percent,
-      percent(product[fields.markupPercentage]),
+      percent(before.markupPercentage),
       percent(markup.markupPercentage),
     );
-    track(
-      labels.fixed,
-      peso(product[fields.markupFixed]),
-      peso(markup.markupFixed),
-    );
-    patch[fields.price] = price;
-    patch[fields.markupPercentage] = markup.markupPercentage;
-    patch[fields.markupFixed] = markup.markupFixed;
+    track(labels.fixed, peso(before.markupFixed), peso(markup.markupFixed));
+    if (fields) {
+      patch[fields.price] = price;
+      patch[fields.markupPercentage] = markup.markupPercentage;
+      patch[fields.markupFixed] = markup.markupFixed;
+    } else {
+      bundles = bundles.map((bundle) =>
+        bundle.quantity === quantity ? { quantity, price, ...markup } : bundle,
+      );
+      patch.bundles = bundles;
+    }
   }
   return { patch, edits };
 }

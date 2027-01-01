@@ -8,6 +8,7 @@ import {
   ManyToOne,
   JoinColumn,
 } from 'typeorm';
+import type { ProductBundle } from '@pos/shared-types';
 import type { StockMoves } from '../common/moved-stock';
 
 @Entity('inventory_deliveries')
@@ -135,6 +136,8 @@ export class InventoryDelivery {
     packMarkupFixed?: number | null;
     halfPackMarkupPercentage?: number | null;
     halfPackMarkupFixed?: number | null;
+    /** New prices and markups of bundles the product already has. */
+    bundleOverrides?: ProductBundle[];
     /** Present when the item was entered as packs/half-packs, for display/audit purposes only. */
     packInfo?: {
       type: 'PACK' | 'HALF_PACK';

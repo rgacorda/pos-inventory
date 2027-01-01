@@ -1,4 +1,5 @@
 import {
+  type BundleFields,
   changeExternalUnitCost,
   deliveryPriceOverrides,
   PriceManual,
@@ -19,6 +20,7 @@ export interface DeliveryItemPricing {
   halfPackMarkupPercentage: string;
   halfPackMarkupFixed: string;
   halfPackPrice: string;
+  bundles: BundleFields[];
 }
 
 export function emptyDeliveryItemPricing(): DeliveryItemPricing {
@@ -34,6 +36,7 @@ export function emptyDeliveryItemPricing(): DeliveryItemPricing {
     halfPackMarkupPercentage: "",
     halfPackMarkupFixed: "",
     halfPackPrice: "",
+    bundles: [],
   };
 }
 
@@ -51,6 +54,7 @@ export function fieldsFromDeliveryItemPricing(item: DeliveryItemPricing): TierPr
     halfPackMarkupPercentage: item.halfPackMarkupPercentage,
     halfPackMarkupFixed: item.halfPackMarkupFixed,
     halfPackPrice: item.halfPackPrice,
+    bundles: item.bundles,
   };
 }
 
@@ -67,6 +71,7 @@ export function deliveryItemPricingFromFields(fields: TierPricingFields): Delive
     halfPackMarkupPercentage: fields.halfPackMarkupPercentage,
     halfPackMarkupFixed: fields.halfPackMarkupFixed,
     halfPackPrice: fields.halfPackPrice,
+    bundles: fields.bundles,
   };
 }
 

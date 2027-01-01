@@ -11,20 +11,27 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
-import { MAX_PRICE, PRICE_FORMATS } from '@pos/shared-utils';
-import type { PriceFormat } from '@pos/shared-utils';
+import {
+  FIXED_FORMATS,
+  MAX_BUNDLES,
+  MAX_PRICE,
+  PRICE_FORMAT_GROUPS,
+  PRICE_FORMAT_PATTERN,
+} from '@pos/shared-utils';
+import type { PriceFormat, PriceFormatGroup } from '@pos/shared-utils';
 import { PRICE_CHANGE_METHODS } from '../../../entities/price-change.entity';
 import type { PriceChangeMethod } from '../../../entities/price-change.entity';
 
 const MONEY = { maxDecimalPlaces: 2 };
 
 export class PriceEditDto {
-  @IsIn(PRICE_FORMATS)
+  @Matches(PRICE_FORMAT_PATTERN)
   format: PriceFormat;
 
   /** The price on screen when it was edited. */
@@ -40,7 +47,7 @@ export class PriceEditDto {
 class ProductPricesDto {
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayMaxSize(PRICE_FORMATS.length)
+  @ArrayMaxSize(FIXED_FORMATS.length + MAX_BUNDLES)
   @ValidateNested({ each: true })
   @Type(() => PriceEditDto)
   changes: PriceEditDto[];
@@ -119,9 +126,10 @@ export class ListPriceChangesDto {
   @IsOptional()
   method?: PriceChangeMethod;
 
-  @IsIn(PRICE_FORMATS)
+  /** BUNDLE is every bundle size. */
+  @IsIn(PRICE_FORMAT_GROUPS)
   @IsOptional()
-  format?: PriceFormat;
+  format?: PriceFormatGroup;
 
   @IsUUID()
   @IsOptional()

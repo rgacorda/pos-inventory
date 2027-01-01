@@ -86,10 +86,12 @@ import { CreateSupplierDialog } from "@/components/create-supplier-dialog";
 import { TierMarkupSection } from "@/components/pricing/tier-markup-section";
 import { ProductFormDialog } from "@/components/product-form-dialog";
 import {
-  belowCostPricingMessage,
+  bundleLabel,
   formatStockQuantity,
   isUnlimitedStock,
   PriceManual,
+  pricingProblem,
+  soldBundles,
   TierPricingFields,
   TRACK_COST,
 } from "@pos/shared-utils";
@@ -111,7 +113,7 @@ const PRODUCT_TABLE_COLUMNS: { id: string; label: string }[] = [
   { id: "markupPercentage", label: "Markup %" },
   { id: "markupFixed", label: "Fixed ₱" },
   { id: "price", label: "Selling Price" },
-  { id: "packPrice", label: "Pack / Half-Pack" },
+  { id: "packPrice", label: "Pack / Half-Pack / Bundles" },
   { id: "packsAvailable", label: "Packs Sellable" },
   { id: "profit", label: "Profit" },
   { id: "stockQuantity", label: "Stock" },
@@ -238,11 +240,11 @@ export default function ProductsPage() {
     setShowDeleteDialog(true);
   };
 
-  const pricingError = belowCostPricingMessage(formData);
+  const pricingError = pricingProblem(formData);
 
   const handleSubmitAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    const profitError = belowCostPricingMessage(formData);
+    const profitError = pricingProblem(formData);
     if (profitError) {
       showErrorFromException(new Error(profitError), "Pricing");
       return;
@@ -660,7 +662,7 @@ export default function ProductsPage() {
                       )}
                       {isColumnVisible('packPrice') && (
                         <TableCell>
-                          {product.packPrice || product.halfPackPrice ? (
+                          {product.packPrice || product.halfPackPrice || product.bundles?.length ? (
                             <div className="text-sm space-y-1">
                               {product.packPrice && product.packQuantity && (
                                 <div>
@@ -682,6 +684,16 @@ export default function ProductsPage() {
                                   </div>
                                 </div>
                               )}
+                              {soldBundles(product.bundles).map((bundle) => (
+                                <div key={bundle.quantity}>
+                                  <div className="font-medium text-violet-600">
+                                    ₱{bundle.price.toFixed(2)}
+                                  </div>
+                                  <div className="text-xs text-gray-500">
+                                    {bundleLabel(bundle.quantity)}
+                                  </div>
+                                </div>
+                              ))}
                             </div>
                           ) : (
                             <span className="text-gray-400">-</span>
