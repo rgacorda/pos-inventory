@@ -1,8 +1,9 @@
 -- Brings the live database up to date and keeps all of its data.
 --
 -- It works from the version of 10 December 2026 (d110534) and every one after it,
--- also if migration-stock-and-pricing.sql was already run. It adds tables and
--- columns. No table, column, or row is deleted. Only stock below zero is changed:
+-- also if migration-stock-and-pricing.sql or an earlier copy of this file was
+-- already run. It adds tables and columns, up to product bundles (by 6, 8, 12).
+-- No table, column, or row is deleted. Only stock below zero is changed:
 -- it becomes 0, the old quantities are kept in "stock_negative_resets", and a
 -- count still waiting for such a product keeps the same difference.
 --
@@ -204,6 +205,26 @@ ALTER TABLE "inventory_returns"
   ADD COLUMN IF NOT EXISTS "stockTaken" jsonb,
   ADD COLUMN IF NOT EXISTS "stockAdded" jsonb;
 
+-- 8. Products that were said not to be duplicates.
+CREATE TABLE IF NOT EXISTS "product_duplicate_dismissals" (
+  "productId" uuid NOT NULL,
+  "otherProductId" uuid NOT NULL,
+  "organizationId" uuid NOT NULL,
+  "dismissedByUserId" uuid,
+  "dismissedByName" varchar NOT NULL,
+  "createdAt" timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT "PK_product_duplicate_dismissals" PRIMARY KEY ("productId", "otherProductId"),
+  CONSTRAINT "FK_product_duplicate_dismissals_product"
+    FOREIGN KEY ("productId") REFERENCES "products"("id") ON DELETE CASCADE,
+  CONSTRAINT "FK_product_duplicate_dismissals_other"
+    FOREIGN KEY ("otherProductId") REFERENCES "products"("id") ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS "IDX_product_duplicate_dismissals_org" ON "product_duplicate_dismissals" ("organizationId");
+ALTER TABLE "product_duplicate_dismissals" ADD COLUMN IF NOT EXISTS "keepTogether" boolean NOT NULL DEFAULT false;
+
+-- 9. Product bundles. Every product starts with none, so no price changes.
+ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "bundles" jsonb NOT NULL DEFAULT '[]';
+
 -- Tell the backend these are done.
 CREATE TABLE IF NOT EXISTS "migrations" (
   "id" SERIAL NOT NULL,
@@ -220,7 +241,10 @@ FROM (VALUES
   (1797984000000, 'PriceChanges1797984000000'),
   (1798070400000, 'BulkPricing1798070400000'),
   (1798156800000, 'SaleTime1798156800000'),
-  (1798243200000, 'StockMoved1798243200000')
+  (1798243200000, 'StockMoved1798243200000'),
+  (1798588800000, 'ProductDuplicates1798588800000'),
+  (1798675200000, 'ProductDuplicatesKept1798675200000'),
+  (1798761600000, 'ProductBundles1798761600000')
 ) AS v(ts, name)
 WHERE NOT EXISTS (SELECT 1 FROM "migrations" m WHERE m."name" = v.name)
 ORDER BY v.ts;

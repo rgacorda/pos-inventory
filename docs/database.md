@@ -62,4 +62,4 @@ To see which ones a database already has:
 SELECT name FROM migrations ORDER BY timestamp;
 ```
 
-[migration-production-update.sql](../migration-production-update.sql) in the project folder is not one of these. It is a one-time update for live stores from before 23 December 2026. See [Updating](deployment/updating.md).
+[migration-production-update.sql](../migration-production-update.sql) in the project folder is not one of these. It makes the same changes by hand, for a live store. Add every new migration to it as well. See [Updating](deployment/updating.md).

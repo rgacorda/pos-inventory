@@ -6,7 +6,7 @@ For a store that is already running. Run every command from `~/production`.
 
 ## Which steps you need
 
-The backend adds new tables and columns by itself when it starts. The SQL file in the project folder is only for a store that has not had the update of 23 December 2026. Check it:
+`migration-production-update.sql` in the project folder brings the database of any store up to date, from the version of 10 December 2026 on. Check whether yours needs it:
 
 ```bash
 docker compose exec -T postgres psql -U pos_user -d pos_db -c "SELECT name FROM migrations ORDER BY timestamp"
@@ -14,7 +14,7 @@ docker compose exec -T postgres psql -U pos_user -d pos_db -c "SELECT name FROM 
 
 | The list | What to do |
 | --- | --- |
-| has `StockMoved1798243200000` | Follow all steps, but skip the two commands with `migration-production-update.sql` |
+| has `ProductBundles1798761600000` | Follow all steps, but skip the two commands with `migration-production-update.sql` |
 | does not have it, or the table does not exist | Follow all steps |
 
 Always make the backup, and always update the backend before the other apps.
@@ -143,9 +143,9 @@ docker compose exec nginx nginx -s reload
 
 Registers still on the old POS version keep working.
 
-### What the 23 December update changes
+### What the SQL file changes
 
-It adds tables and columns, and stock below zero becomes 0. The old quantities are kept in the `stock_negative_resets` table. No table, column, or row is deleted. The backend makes the same changes at startup if the SQL file was skipped.
+It adds tables and columns, and stock below zero becomes 0. Running it again is safe, also after an earlier copy of it. The old quantities are kept in the `stock_negative_resets` table. No table, column, or row is deleted. The backend makes the same changes at startup if the SQL file was skipped.
 
 ### Going back
 
