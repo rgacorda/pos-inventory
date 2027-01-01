@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { InventoryDelivery } from '../../entities/inventory-delivery.entity';
 import { ProductEntity } from '../../entities/product.entity';
 import { Supplier } from '../../entities/supplier.entity';
@@ -27,6 +27,11 @@ import {
 import { saveOnce } from '../../common/client-request';
 import { storedTime } from '../../common/stored-time';
 import { pricingOf, recordPriceChanges } from '../../common/price-history';
+import {
+  type PricingSnapshot,
+  pricingSnapshot,
+  withoutOutdatedPricing,
+} from '../../common/delivery-pricing';
 import type { StockActor } from '../../common/sale-stock';
 import {
   isNewestCostUpdate,
@@ -211,6 +216,14 @@ export class InventoryDeliveriesService {
               manager,
             );
           this.applyReturnTotals(createDto, preparedResolutions);
+          if (createDto.items) {
+            createDto.items = await this.rememberPricing(
+              manager,
+              organizationId,
+              createDto.items,
+              { received: (createDto.status ?? 'RECEIVED') === 'RECEIVED' },
+            );
+          }
 
           const savedDelivery = (await manager.save(
             this.deliveryRepository.create(createDto),
@@ -319,6 +332,18 @@ export class InventoryDeliveriesService {
         this.recordItemEdits(delivery, previousItems, updateDto.items, user);
       }
       Object.assign(delivery, updateDto);
+      if (delivery.items) {
+        delivery.items = await this.rememberPricing(
+          manager,
+          organizationId,
+          delivery.items,
+          {
+            received: delivery.status === 'RECEIVED',
+            // Receiving it put these on the product, so they start over.
+            before: previousStatus === 'RECEIVED' ? [] : previousItems,
+          },
+        );
+      }
 
       const updatedDelivery = await manager.save(delivery);
 
@@ -508,6 +533,7 @@ export class InventoryDeliveriesService {
       halfPackMarkupPercentage?: number | null;
       halfPackMarkupFixed?: number | null;
       bundleOverrides?: ProductBundle[];
+      pricingWhenSaved?: PricingSnapshot;
     }>,
     organizationId: string,
     supplierId: string | null,
@@ -635,6 +661,53 @@ export class InventoryDeliveriesService {
   }
 
   /**
+   * Keeps the product's sizes and prices with each line of a delivery that is
+   * not received yet. A line that was not changed keeps the ones from when it
+   * was first saved. What the client sends here is ignored.
+   */
+  private async rememberPricing(
+    manager: EntityManager,
+    organizationId: string,
+    items: InventoryDelivery['items'],
+    options: { received: boolean; before?: InventoryDelivery['items'] },
+  ): Promise<InventoryDelivery['items']> {
+    const remembered = new Map(
+      (options.before ?? []).map((item) => [
+        linePricingKey(item),
+        item.pricingWhenSaved,
+      ]),
+    );
+    const lines = items.map((item) => {
+      const line = { ...item };
+      const kept = remembered.get(linePricingKey(item));
+      if (kept) line.pricingWhenSaved = kept;
+      else delete line.pricingWhenSaved;
+      return line;
+    });
+    const isNew = (line: (typeof lines)[number]) =>
+      !options.received &&
+      !line.pricingWhenSaved &&
+      Boolean(line.updateProductCost) &&
+      !line.isFree;
+    const ids = [
+      ...new Set(lines.filter(isNew).map(({ productId }) => productId)),
+    ].filter(Boolean);
+    if (ids.length === 0) return lines;
+
+    const products = new Map(
+      (
+        await manager.find(ProductEntity, {
+          where: { id: In(ids), organizationId },
+        })
+      ).map((product) => [product.id, pricingSnapshot(product)]),
+    );
+    return lines.map((line) => {
+      const pricing = isNew(line) ? products.get(line.productId) : undefined;
+      return pricing ? { ...line, pricingWhenSaved: pricing } : line;
+    });
+  }
+
+  /**
    * Writes cost, price, and supplier only. stockQuantity is left to
    * adjustTrackedStock so a sale during this delivery is not overwritten.
    * `skipCost` leaves the product cost and selling prices alone when a
@@ -662,6 +735,7 @@ export class InventoryDeliveriesService {
       halfPackMarkupPercentage?: number | null;
       halfPackMarkupFixed?: number | null;
       bundleOverrides?: ProductBundle[];
+      pricingWhenSaved?: PricingSnapshot;
     }>,
     skipCost = false,
     deliveryId: string | null = null,
@@ -677,11 +751,16 @@ export class InventoryDeliveriesService {
     if (supplierId) patch.supplierId = supplierId;
 
     let costTouched = false;
+    const now = pricingSnapshot(product);
     if (!skipCost) {
       for (const item of items) {
         if (item.productId !== productId) continue;
         if (item.updateProductCost && !item.isFree && item.unitCost != null) {
-          this.applyCostSync(product, item);
+          this.applyCostSync(
+            product,
+            withoutOutdatedPricing(item, now),
+            this.itemSetsSellingPrices(item),
+          );
           costTouched = true;
         }
       }
@@ -726,6 +805,7 @@ export class InventoryDeliveriesService {
    * percent or fixed amount. Null clears a pack, half-pack, or markup.
    * Bundles are added and removed on the product only, so a delivery saved
    * before one was added cannot remove it again.
+   * `checkPrices` refuses a delivery that would leave a price below cost.
    */
   private applyCostSync(
     product: ProductEntity,
@@ -746,6 +826,7 @@ export class InventoryDeliveriesService {
       halfPackMarkupFixed?: number | null;
       bundleOverrides?: ProductBundle[];
     },
+    checkPrices: boolean,
   ) {
     if (!(item.updateProductCost && !item.isFree && item.unitCost != null)) {
       return;
@@ -840,7 +921,7 @@ export class InventoryDeliveriesService {
       };
     });
 
-    if (this.itemSetsSellingPrices(item)) {
+    if (checkPrices) {
       const message = pricingProblem(tierPricingFromProduct(product));
       if (message) {
         throw new BadRequestException(message);

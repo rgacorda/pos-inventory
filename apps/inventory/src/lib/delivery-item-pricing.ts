@@ -6,6 +6,7 @@ import {
   TierPricingFields,
   tierPricingFromProduct,
   tierPricingPayload,
+  tierQuantity,
 } from "@pos/shared-utils";
 
 export interface DeliveryItemPricing {
@@ -95,6 +96,42 @@ export function applyDeliveryCostToPrices(
     pricing: deliveryItemPricingFromFields(result.fields),
     manual: result.manual,
   };
+}
+
+export type QuantityType = "UNIT" | "PACK" | "HALF_PACK";
+
+/**
+ * Pieces in one unit, pack, or half-pack, by the size on this form. That size
+ * is saved on the product, so stock has to be counted with it too. 0 while the
+ * size is blank.
+ */
+export function piecesPer(type: QuantityType, item: DeliveryItemPricing): number {
+  if (type === "UNIT") return 1;
+  return tierQuantity(
+    fieldsFromDeliveryItemPricing(item),
+    type === "PACK" ? "pack" : "halfPack",
+  );
+}
+
+/**
+ * Takes a change in the prices section. Another pack size gives a cost entered
+ * per pack another cost per piece, so the prices that follow the cost move too.
+ */
+export function changeDeliveryPrices(
+  item: DeliveryItemPricing & { quantityType: QuantityType; unitCost: string },
+  fields: TierPricingFields,
+  manual: PriceManual,
+) {
+  const pricing = deliveryItemPricingFromFields(fields);
+  const pieces = piecesPer(item.quantityType, pricing);
+  if (pieces === 0 || pieces === piecesPer(item.quantityType, item)) {
+    return { pricing, manual };
+  }
+  return applyDeliveryCostToPrices(
+    pricing,
+    manual,
+    (parseFloat(item.unitCost) || 0) / pieces,
+  );
 }
 
 export { deliveryPriceOverrides, tierPricingPayload };

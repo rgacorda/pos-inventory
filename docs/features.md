@@ -50,6 +50,8 @@ The four-digit PIN is asked before removing an item, clearing the order, adding 
   - Every change is in the price history, and an admin can restore an earlier price.
 - **Variance Inventory:** staff count the shelves during a counting window. An admin compares the counts with the system and applies the corrections. Counts can also be imported from a PDF.
 - **Deliveries:** stock is added when a delivery is marked as received. The top of the page compares this month and last month: what was received, and for admins also what the sold products cost.
+  - **Pack sizes:** stock is counted with the pack size shown on the delivery form, which is also saved on the product. Changing it later does not change deliveries already entered: 5 packs of 8 stay 40 pieces.
+  - **Pending deliveries:** if a product's size or prices changed after the delivery was saved, receiving it keeps the newer ones, unless they were edited on that delivery. The cost is still updated, and prices with a markup follow it.
 - **Return Items:** goods sent back to a supplier. Stock is taken off when the return is recorded, and replacements are added when it is resolved.
 - **Suppliers:** contact details, average purchases, and incentives.
 

@@ -9,6 +9,7 @@ import {
   JoinColumn,
 } from 'typeorm';
 import type { ProductBundle } from '@pos/shared-types';
+import type { PricingSnapshot } from '../common/delivery-pricing';
 import type { StockMoves } from '../common/moved-stock';
 
 @Entity('inventory_deliveries')
@@ -138,6 +139,12 @@ export class InventoryDelivery {
     halfPackMarkupFixed?: number | null;
     /** New prices and markups of bundles the product already has. */
     bundleOverrides?: ProductBundle[];
+    /**
+     * The product's sizes and prices when this line was saved on a delivery
+     * that is not received yet, so receiving it later can tell what was edited
+     * here from what was changed on the product since. Set by the server.
+     */
+    pricingWhenSaved?: PricingSnapshot;
     /** Present when the item was entered as packs/half-packs, for display/audit purposes only. */
     packInfo?: {
       type: 'PACK' | 'HALF_PACK';

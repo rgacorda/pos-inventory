@@ -6,11 +6,14 @@ import { apiClient } from "@/lib/api-client";
 import { TierMarkupSection } from "@/components/pricing/tier-markup-section";
 import {
   applyDeliveryCostToPrices,
+  changeDeliveryPrices,
   deliveryItemPricingFromFields,
   deliveryItemPricingFromProduct,
   deliveryPriceOverrides,
   emptyDeliveryItemPricing,
   fieldsFromDeliveryItemPricing,
+  piecesPer,
+  type QuantityType,
   tierPricingPayload,
 } from "@/lib/delivery-item-pricing";
 import type { ProductBundle } from "@pos/shared-types";
@@ -91,7 +94,6 @@ import {
   ReturnResolutionSelection,
 } from "@/components/deliveries/delivery-returns-section";
 
-type QuantityType = "UNIT" | "PACK" | "HALF_PACK";
 
 interface DeliveryItem {
   productId: string;
@@ -414,7 +416,9 @@ export default function EditDeliveryPage() {
   ).sort();
 
   const selectedProductForItem = products.find((p) => p.id === selectedProductId) || null;
-  const itemMultiplier = getUnitMultiplier(itemFormData.quantityType, selectedProductForItem);
+  const itemMultiplier = piecesPer(itemFormData.quantityType, itemFormData);
+  const packPieces = piecesPer("PACK", itemFormData);
+  const halfPackPieces = piecesPer("HALF_PACK", itemFormData);
   const itemEnteredQuantity = parseFloat(itemFormData.quantity) || 0;
   const itemTotalUnits = wholeStockUnits(itemEnteredQuantity * itemMultiplier);
 
@@ -475,23 +479,18 @@ export default function EditDeliveryPage() {
     });
   }
 
-  // Returns how many individual units make up one of the given quantity type
-  // for a product (e.g. 1 pack = product.packQuantity individual units).
-  function getUnitMultiplier(type: QuantityType, product?: Product | null) {
-    if (type === "PACK") return product?.packQuantity || 1;
-    if (type === "HALF_PACK") return product?.halfPackQuantity || 1;
-    return 1;
-  }
-
   // Switching quantity type (unit/pack/half-pack) should rescale the entered
   // cost so it keeps representing the same per-unit cost, instead of leaving
   // the raw number unchanged (which made "cost per pack" look identical to
   // "cost per unit").
   function handleQuantityTypeChange(type: QuantityType) {
-    const oldMultiplier = getUnitMultiplier(itemFormData.quantityType, selectedProductForItem);
-    const newMultiplier = getUnitMultiplier(type, selectedProductForItem);
+    const oldMultiplier = itemMultiplier;
+    const newMultiplier = piecesPer(type, itemFormData);
     const enteredCost = parseFloat(itemFormData.unitCost) || 0;
-    const perUnitCost = oldMultiplier > 0 ? enteredCost / oldMultiplier : enteredCost;
+    const perUnitCost =
+      oldMultiplier > 0
+        ? enteredCost / oldMultiplier
+        : Number(selectedProductForItem?.cost) || 0;
     const rescaledCost = perUnitCost * newMultiplier;
 
     setItemFormData({
@@ -536,7 +535,13 @@ export default function EditDeliveryPage() {
     if (!product) return;
 
     const enteredQuantity = parseFloat(itemFormData.quantity);
-    const multiplier = getUnitMultiplier(itemFormData.quantityType, product);
+    const multiplier = itemMultiplier;
+    if (multiplier === 0) {
+      showErrorToast(
+        `Enter how many pieces are in the ${itemFormData.quantityType === "PACK" ? "pack" : "half pack"}`,
+      );
+      return;
+    }
     const totalUnits = wholeStockUnits(enteredQuantity * multiplier);
     if (totalUnits == null || totalUnits < 1) {
       showErrorToast("Enter a quantity that adds a whole number of units");
@@ -1298,7 +1303,7 @@ export default function EditDeliveryPage() {
                 <Button
                   type="button"
                   variant={itemFormData.quantityType === "PACK" ? "default" : "outline"}
-                  disabled={!selectedProductForItem?.packQuantity}
+                  disabled={!packPieces}
                   onClick={() => handleQuantityTypeChange("PACK")}
                 >
                   Pack
@@ -1306,29 +1311,29 @@ export default function EditDeliveryPage() {
                 <Button
                   type="button"
                   variant={itemFormData.quantityType === "HALF_PACK" ? "default" : "outline"}
-                  disabled={!selectedProductForItem?.halfPackQuantity}
+                  disabled={!halfPackPieces}
                   onClick={() => handleQuantityTypeChange("HALF_PACK")}
                 >
                   Half Pack
                 </Button>
               </div>
-              {(selectedProductForItem?.packQuantity || selectedProductForItem?.halfPackQuantity) ? (
+              {packPieces || halfPackPieces ? (
                 <div className="text-xs text-muted-foreground space-y-0.5">
-                  {selectedProductForItem?.packQuantity ? (
+                  {packPieces ? (
                     <p>
-                      Pack: {selectedProductForItem.packQuantity} pcs
-                      {selectedProductForItem.packPrice
-                        ? ` · sells for ₱${Number(selectedProductForItem.packPrice).toFixed(2)}`
+                      Pack: {packPieces} pcs
+                      {itemFormData.packPrice
+                        ? ` · sells for ₱${Number(itemFormData.packPrice).toFixed(2)}`
                         : ""}
                     </p>
                   ) : (
                     <p>Pack: not configured for this product</p>
                   )}
-                  {selectedProductForItem?.halfPackQuantity ? (
+                  {halfPackPieces ? (
                     <p>
-                      Half Pack: {selectedProductForItem.halfPackQuantity} pcs
-                      {selectedProductForItem.halfPackPrice
-                        ? ` · sells for ₱${Number(selectedProductForItem.halfPackPrice).toFixed(2)}`
+                      Half Pack: {halfPackPieces} pcs
+                      {itemFormData.halfPackPrice
+                        ? ` · sells for ₱${Number(itemFormData.halfPackPrice).toFixed(2)}`
                         : ""}
                     </p>
                   ) : (
@@ -1439,11 +1444,9 @@ export default function EditDeliveryPage() {
                 unitCost={previewUnitCost}
                 bundlePricesOnly
                 onChange={(fields, manual) => {
-                  setItemPriceManual(manual);
-                  setItemFormData((prev) => ({
-                    ...prev,
-                    ...deliveryItemPricingFromFields(fields),
-                  }));
+                  const changed = changeDeliveryPrices(itemFormData, fields, manual);
+                  setItemPriceManual(changed.manual);
+                  setItemFormData((prev) => ({ ...prev, ...changed.pricing }));
                 }}
               />
             )}

@@ -2,6 +2,13 @@ import { randomUUID } from 'crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { UserRole } from '@pos/shared-types';
+import {
+  changeExternalUnitCost,
+  deliveryPriceOverrides,
+  KEEP_SAVED_PRICES,
+  TierPricingFields,
+  tierPricingFromProduct,
+} from '@pos/shared-utils';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 
@@ -324,7 +331,10 @@ suite('pricing (e2e)', () => {
         expect(saved.price).toBe('22.50');
         // Registers download what changed since their last sync.
         expect(saved.updatedAt.getTime()).toBeGreaterThanOrEqual(now.getTime());
-        const rows = [...(await historyOf(first)), ...(await historyOf(second))];
+        const rows = [
+          ...(await historyOf(first)),
+          ...(await historyOf(second)),
+        ];
         expect(rows).toHaveLength(3);
         expect(new Set(rows.map((row) => row.batchId)).size).toBe(1);
         expect(new Set(rows.map((row) => row.note))).toEqual(
@@ -343,7 +353,9 @@ suite('pricing (e2e)', () => {
         ]).expect(409);
         expect(body.message).toContain('No prices were changed.');
         expect(body.message).toContain('Moved price was changed to ₱18.00');
-        expect(body.message).toContain('The cost of New cost changed to ₱12.00');
+        expect(body.message).toContain(
+          'The cost of New cost changed to ₱12.00',
+        );
         expect(await productRow(good)).toMatchObject({
           price: '15.00',
           editHistory: null,
@@ -375,7 +387,9 @@ suite('pricing (e2e)', () => {
             saveAll(list.map((id) => item(id, [['UNIT', 15, 16 + index]]))),
           ),
         );
-        expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
+        expect(responses.map(({ status }) => status).sort()).toEqual([
+          201, 409,
+        ]);
         const prices = await Promise.all(
           ids.map(async (id) => (await productRow(id)).price),
         );
@@ -562,6 +576,167 @@ suite('pricing (e2e)', () => {
       ]);
       expect((await productRow(id)).price).toBe('17.00');
       expect((await productRow(other)).price).toBe('13.00');
+    });
+  });
+
+  describe('another pack size after a delivery was entered', () => {
+    const packOf8 = { packQuantity: 8, packPrice: 110 };
+
+    /** Five packs of 8, with the prices the delivery form sends. */
+    async function fivePacks(
+      id: string,
+      unitCost: number,
+      typed: Partial<TierPricingFields> = {},
+    ) {
+      const { fields } = changeExternalUnitCost(
+        tierPricingFromProduct(await productRow(id)),
+        KEEP_SAVED_PRICES,
+        unitCost,
+      );
+      return deliveryLine(id, {
+        quantity: 40,
+        unitCost,
+        updateProductCost: true,
+        packInfo: { type: 'PACK', packs: 5, unitsPerPack: 8 },
+        ...deliveryPriceOverrides({ ...fields, ...typed }),
+      });
+    }
+    const save = async (line: object, status = 'PENDING') =>
+      (
+        await as('ADMIN')
+          .post('/inventory-deliveries', deliveryBody([line], { status }))
+          .expect(201)
+      ).body;
+    const update = (id: string, body: object) =>
+      as('ADMIN').put(`/inventory-deliveries/${id}`, body);
+    const receive = (id: string) => update(id, { status: 'RECEIVED' });
+    const editProduct = (id: string, body: object) =>
+      as('ADMIN').put(`/products/${id}`, body).expect(200);
+
+    it('leaves a received delivery and its stock as they were', async () => {
+      const id = await addProduct(packOf8);
+      const delivery = await save(await fivePacks(id, 10), 'RECEIVED');
+      await editProduct(id, { packQuantity: 6, packPrice: 85 });
+      const { body } = await update(delivery.id, { notes: 'x' }).expect(200);
+      expect(body.items[0]).toMatchObject({
+        quantity: 40,
+        totalCost: 400,
+        packInfo: { packs: 5, unitsPerPack: 8 },
+      });
+      expect(await productRow(id)).toMatchObject({
+        stockQuantity: 90,
+        packQuantity: 6,
+        packPrice: '85.00',
+      });
+    });
+
+    it('keeps the new size when a delivery saved before it is received', async () => {
+      const id = await addProduct(packOf8);
+      const delivery = await save(await fivePacks(id, 11));
+      await editProduct(id, { price: 16, packQuantity: 6, packPrice: 85 });
+      await receive(delivery.id).expect(200);
+      expect(await productRow(id)).toMatchObject({
+        stockQuantity: 90,
+        cost: '11.00',
+        price: '16.00',
+        packQuantity: 6,
+        packPrice: '85.00',
+      });
+    });
+
+    it('prices the new size from the delivery cost when it has a markup', async () => {
+      const id = await addProduct({ ...packOf8, packMarkupPercentage: 20 });
+      const delivery = await save(await fivePacks(id, 11));
+      await editProduct(id, {
+        packQuantity: 6,
+        packPrice: 75,
+        packMarkupPercentage: 25,
+      });
+      await receive(delivery.id).expect(200);
+      expect(await productRow(id)).toMatchObject({
+        packQuantity: 6,
+        packMarkupPercentage: '25.00',
+        packPrice: '82.50',
+      });
+    });
+
+    it('still applies what was typed on the delivery', async () => {
+      const id = await addProduct(packOf8);
+      const delivery = await save(
+        await fivePacks(id, 10, { packQuantity: '12', packPrice: '170' }),
+      );
+      await editProduct(id, { price: 16, packQuantity: 6, packPrice: 85 });
+      await receive(delivery.id).expect(200);
+      expect(await productRow(id)).toMatchObject({
+        price: '16.00',
+        packQuantity: 12,
+        packPrice: '170.00',
+      });
+    });
+
+    it('applies every price shown when the product did not change', async () => {
+      const id = await addProduct({ ...packOf8, markupPercentage: 50 });
+      const delivery = await save(
+        await fivePacks(id, 12, { packPrice: '125' }),
+      );
+      await receive(delivery.id).expect(200);
+      expect(await productRow(id)).toMatchObject({
+        cost: '12.00',
+        price: '18.00',
+        packQuantity: 8,
+        packPrice: '125.00',
+      });
+    });
+
+    it('compares with the first save, and ignores what the client sends', async () => {
+      const id = await addProduct(packOf8);
+      const other = await addProduct();
+      const line = await fivePacks(id, 10);
+      const delivery = await save(line);
+      await editProduct(id, { packQuantity: 6, packPrice: 85 });
+      const [saved] = delivery.items;
+      expect(saved.pricingWhenSaved).toMatchObject({ packQuantity: 8 });
+      await update(delivery.id, {
+        items: [
+          { ...saved, quantity: 48, pricingWhenSaved: { packQuantity: 6 } },
+          deliveryLine(other),
+        ],
+      }).expect(200);
+      await receive(delivery.id).expect(200);
+      expect(await productRow(id)).toMatchObject({
+        stockQuantity: 98,
+        packQuantity: 6,
+        packPrice: '85.00',
+      });
+    });
+
+    it('starts over when a received delivery goes back to pending', async () => {
+      const id = await addProduct(packOf8);
+      const delivery = await save(
+        await fivePacks(id, 10, { packQuantity: '12', packPrice: '170' }),
+        'RECEIVED',
+      );
+      await update(delivery.id, { status: 'PENDING' }).expect(200);
+      await editProduct(id, { packQuantity: 6, packPrice: 85 });
+      await receive(delivery.id).expect(200);
+      expect(await productRow(id)).toMatchObject({
+        stockQuantity: 90,
+        packQuantity: 6,
+        packPrice: '85.00',
+      });
+    });
+
+    it('refuses a cost above the new prices and receives nothing', async () => {
+      const id = await addProduct(packOf8);
+      const delivery = await save(await fivePacks(id, 13));
+      await editProduct(id, { packQuantity: 6, packPrice: 70 });
+      const { body } = await receive(delivery.id).expect(400);
+      expect(body.message).toContain('Pack price cannot be below the cost');
+      expect(await productRow(id)).toMatchObject({
+        stockQuantity: 50,
+        cost: '10.00',
+        packPrice: '70.00',
+      });
     });
   });
 
