@@ -24,7 +24,11 @@ import {
 } from "@/components/ui/table";
 import { TableArea, TableLoading } from "@/components/table-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { showErrorFromException, showSuccessToast } from "@/lib/toast-utils";
+import {
+  ERROR_MESSAGES,
+  showErrorFromException,
+  showSuccessToast,
+} from "@/lib/toast-utils";
 
 interface ProductEdit {
   editedAt: string;
@@ -81,13 +85,22 @@ function deliverySummary(entry: DeliveryEdit) {
   return lines.join("; ");
 }
 
-export function EditsPanel() {
+export function EditsPanel({
+  onProductSaved,
+}: {
+  onProductSaved: (productId: string) => Promise<void>;
+}) {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [products, setProducts] = useState<EditedProduct[]>([]);
   const [deliveries, setDeliveries] = useState<EditedDelivery[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const { openProduct, opening, productForm } = useProductForm(loadEdits);
+  const { openProduct, opening, productForm } = useProductForm((id) => {
+    loadEdits();
+    onProductSaved(id).catch((error) =>
+      showErrorFromException(error, ERROR_MESSAGES.UPDATE_FAILED("duplicates")),
+    );
+  });
 
   useEffect(() => {
     loadEdits();

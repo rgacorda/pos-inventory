@@ -86,7 +86,7 @@ Managers only see Shortages.
 
 Different sizes never match by name, and neither do names with one word swapped, such as another flavor. A pair marked as not duplicates is not listed again. Nothing is merged or deleted by itself. **Last delivery** shows when each product was last received and what one piece cost then, and marks the latest one in the group, to help choose which to keep. Edit and Archive open over the list, so you stay on this tab.
 
-When two products are listed together, editing or archiving one settles both, and they leave the list. An edited pair moves to **Not duplicates**, where **Compare again** brings it back if the two still look alike. Three or more stay listed after a change until there are two left, even when they no longer look alike.
+Editing a product never takes it off the list, even when it no longer looks like the others. Only the **Not duplicates** button moves products to **Not duplicates**, where **Compare again** brings them back if they still look alike. Archiving one of two products takes both off the list, because only one is left. Three or more stay listed until there are two left.
 
 Short brand names such as DM are listed in `SHORT_BRANDS` in [product-duplicates.ts](../apps/backend-api/src/modules/products/product-duplicates.ts).
 

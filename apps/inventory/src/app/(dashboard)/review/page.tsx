@@ -85,6 +85,19 @@ export default function ReviewPage() {
     if (role === "ADMIN") loadDuplicates();
   }, [role, loadDuplicates]);
 
+  /**
+   * An edit never takes products off the Duplicates list, even when they no
+   * longer look alike. "Not duplicates" does that.
+   */
+  async function keepListed(productId: string) {
+    const group = duplicates?.groups.find(({ products }) =>
+      products.some(({ id }) => id === productId),
+    );
+    if (group) {
+      await apiClient.keepDuplicatesTogether(group.products.map(({ id }) => id));
+    }
+  }
+
   if (!role) {
     return (
       <div className="flex items-center justify-center h-96">
@@ -155,6 +168,7 @@ export default function ReviewPage() {
               <DuplicatesPanel
                 duplicates={duplicates}
                 failed={duplicatesFailed}
+                onEdited={keepListed}
                 onReload={loadDuplicates}
               />
             ) : null}
@@ -162,7 +176,7 @@ export default function ReviewPage() {
         ) : null}
         {isAdmin ? (
           <TabsContent value="edited" className="pt-4">
-            {active === "edited" ? <EditsPanel /> : null}
+            {active === "edited" ? <EditsPanel onProductSaved={keepListed} /> : null}
           </TabsContent>
         ) : null}
         {isAdmin ? (

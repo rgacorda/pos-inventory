@@ -107,11 +107,14 @@ function matches(search: string, texts: Array<string | null>) {
 export function DuplicatesPanel({
   duplicates,
   failed,
+  onEdited,
   onReload,
 }: {
   /** Null until it is loaded. */
   duplicates: DuplicateProducts | null;
   failed: boolean;
+  /** Keeps the product listed, whatever was changed about it. */
+  onEdited: (productId: string) => Promise<void>;
   onReload: () => Promise<void>;
 }) {
   const [view, setView] = useState<View>("ALL");
@@ -160,6 +163,10 @@ export function DuplicatesPanel({
     setBusy(false);
   }
 
+  function afterEdit(productId: string) {
+    run(() => onEdited(productId));
+  }
+
   /** The products listed together with this one, itself included. */
   function groupOf(productId: string) {
     const group = duplicates?.groups.find(({ products }) =>
@@ -168,24 +175,7 @@ export function DuplicatesPanel({
     return group?.products.map(({ id }) => id) ?? [];
   }
 
-  /**
-   * One change settles a pair. Three or more stay listed until the rest is
-   * settled too, even when the change leaves them with nothing in common.
-   */
-  function afterEdit(productId: string) {
-    const ids = groupOf(productId);
-    if (ids.length === 2) {
-      run(
-        () => apiClient.markProductsDifferent(ids),
-        "Moved to Not duplicates",
-      );
-    } else {
-      run(async () => {
-        if (ids.length > 2) await apiClient.keepDuplicatesTogether(ids);
-      });
-    }
-  }
-
+  /** Three or more stay listed until there are two left. */
   async function archive(productId: string) {
     const ids = groupOf(productId);
     if (ids.length > 2) await apiClient.keepDuplicatesTogether(ids);
