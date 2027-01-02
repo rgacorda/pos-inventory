@@ -51,7 +51,7 @@ const REASONS: Record<DuplicateReason, string> = {
 };
 const REASON_ORDER = Object.keys(REASONS) as DuplicateReason[];
 
-type View = "ALL" | DuplicateReason | "DIFFERENT";
+type View = "ALL" | DuplicateReason | "KEPT" | "DIFFERENT";
 
 function day(value: string) {
   return format(new Date(value), "MMM d, yyyy");
@@ -95,6 +95,10 @@ function LastDelivery({
   );
 }
 
+/** Listed only because one of them was changed, not for looking alike. */
+const isKept = (group: DuplicateProducts["groups"][number]) =>
+  group.reasons.length === 0;
+
 /** Whether every typed word is in one of the texts. */
 function matches(search: string, texts: Array<string | null>) {
   const text = texts.join(" ").toLowerCase();
@@ -121,22 +125,29 @@ export function DuplicatesPanel({
   const [search, setSearch] = useState("");
   const [archiving, setArchiving] = useState<DuplicateProduct | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Changed in this view and search. They stay, even if they no longer fit. */
+  const [changed, setChanged] = useState<string[]>([]);
   const { openProduct, opening, productForm } = useProductForm(afterEdit);
 
   /** A whole group stays when one of its products matches the search. */
   const matching = useMemo(
     () =>
       (duplicates?.groups ?? []).filter((group) =>
-        group.products.some((product) =>
-          matches(search, [product.name, product.sku, product.barcode]),
+        group.products.some(
+          (product) =>
+            changed.includes(product.id) ||
+            matches(search, [product.name, product.sku, product.barcode]),
         ),
       ),
-    [duplicates, search],
+    [duplicates, search, changed],
   );
-  const groups =
-    view === "ALL" || view === "DIFFERENT"
-      ? matching
-      : matching.filter((group) => group.reasons.includes(view));
+  const groups = matching.filter(
+    (group) =>
+      view === "ALL" ||
+      view === "DIFFERENT" ||
+      (view === "KEPT" ? isKept(group) : group.reasons.includes(view)) ||
+      group.products.some(({ id }) => changed.includes(id)),
+  );
   const different = useMemo(
     () =>
       (duplicates?.different ?? []).filter((pair) =>
@@ -164,6 +175,7 @@ export function DuplicatesPanel({
   }
 
   function afterEdit(productId: string) {
+    setChanged((ids) => [...ids, productId]);
     run(() => onEdited(productId));
   }
 
@@ -178,7 +190,10 @@ export function DuplicatesPanel({
   /** Three or more stay listed until there are two left. */
   async function archive(productId: string) {
     const ids = groupOf(productId);
-    if (ids.length > 2) await apiClient.keepDuplicatesTogether(ids);
+    if (ids.length > 2) {
+      setChanged((before) => [...before, ...ids]);
+      await apiClient.keepDuplicatesTogether(ids);
+    }
     await apiClient.deleteProduct(productId);
   }
 
@@ -204,6 +219,7 @@ export function DuplicatesPanel({
       REASONS[reason],
       matching.filter((group) => group.reasons.includes(reason)).length,
     ]),
+    ["KEPT", "Kept after a change", matching.filter(isKept).length],
     ["DIFFERENT", "Not duplicates", different.length],
   ];
 
@@ -218,7 +234,10 @@ export function DuplicatesPanel({
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <Input
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setChanged([]);
+          }}
           placeholder="Product, SKU, or barcode"
           aria-label="Search possible duplicates"
           className="w-full sm:w-72"
@@ -230,7 +249,10 @@ export function DuplicatesPanel({
               size="sm"
               variant={view === key ? "default" : "outline"}
               aria-pressed={view === key}
-              onClick={() => setView(key)}
+              onClick={() => {
+                setView(key);
+                setChanged([]);
+              }}
             >
               {label} {total}
             </Button>
@@ -330,7 +352,7 @@ export function DuplicatesPanel({
                         <TableRow className="bg-muted/50 hover:bg-muted/50">
                           <TableCell colSpan={8}>
                             <div className="flex items-center gap-2">
-                              {group.reasons.length === 0 ? (
+                              {isKept(group) ? (
                                 <Badge variant="outline">
                                   Kept after a change
                                 </Badge>

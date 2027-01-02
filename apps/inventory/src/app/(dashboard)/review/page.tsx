@@ -10,6 +10,7 @@ import { EditsPanel } from "@/components/review/edits-panel";
 import { ProblemsPanel } from "@/components/review/problems-panel";
 import { ShortagesPanel } from "@/components/review/shortages-panel";
 import { apiClient, type DuplicateProducts } from "@/lib/api-client";
+import { keepPlaces } from "@/lib/duplicate-places";
 import { ERROR_MESSAGES, showErrorFromException } from "@/lib/toast-utils";
 
 const SECTIONS = [
@@ -68,7 +69,7 @@ export default function ReviewPage() {
       apiClient
         .getDuplicateProducts()
         .then((found) => {
-          setDuplicates(found);
+          setDuplicates((before) => keepPlaces(before, found));
           setDuplicatesFailed(false);
         })
         .catch((error) => {
