@@ -25,7 +25,8 @@ The four-digit PIN is asked before removing an item, clearing the order, adding 
 
 | Where | Keys |
 | --- | --- |
-| Product search | ↑ ↓ to choose, Enter to pick |
+| Sales page | S opens the product search. ↑ ↓ choose cash, card, or e-wallet, and Enter opens it. Cash is chosen first |
+| Product search | ↑ ↓ to choose, Enter to pick, Esc when there is nothing more to add |
 | Adding a product | Arrows change the pieces, half packs, and packs. Space turns the add-on on or off, C the convenience fee. Enter adds it |
 | Anywhere on the sales page | A barcode scanner works without clicking first |
 

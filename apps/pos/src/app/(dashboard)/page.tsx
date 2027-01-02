@@ -118,6 +118,56 @@ async function finishSale(sale: {
   void syncService.performSync();
 }
 
+/** In the order of the buttons, which ↑ and ↓ follow. */
+const PAYMENT_METHODS = [
+  {
+    method: PaymentMethod.CASH,
+    label: "Cash",
+    icon: <span className="font-semibold text-green-600 text-lg">₱</span>,
+    iconBox: "bg-green-100",
+    chosen: "border-green-500 bg-green-50",
+  },
+  {
+    method: PaymentMethod.CARD,
+    label: "Card",
+    icon: <CreditCard className="h-5 w-5 text-blue-600" />,
+    iconBox: "bg-blue-100",
+    chosen: "border-blue-500 bg-blue-50",
+  },
+  {
+    method: PaymentMethod.DIGITAL_WALLET,
+    label: "E-Wallet",
+    icon: <QrCode className="h-5 w-5 text-purple-600" />,
+    iconBox: "bg-purple-100",
+    chosen: "border-purple-500 bg-purple-50",
+  },
+];
+
+/** True while a dialog or a list is open on top, also one from the sidebar. */
+function somethingIsOpen() {
+  return Boolean(
+    document.querySelector(
+      '[data-state="open"]:is([role="dialog"], [role="alertdialog"], [role="listbox"])',
+    ),
+  );
+}
+
+/** Whether keys belong to the text field that has the focus. */
+function isTyping(target: EventTarget | null) {
+  return (
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLInputElement && target.type !== "checkbox")
+  );
+}
+
+function KeyHint({ children }: { children: React.ReactNode }) {
+  return (
+    <kbd className="rounded border border-gray-300 bg-white px-1.5 py-0.5 font-sans text-xs font-medium text-gray-600">
+      {children}
+    </kbd>
+  );
+}
+
 export default function Page() {
   const router = useRouter();
   const products = useProducts();
@@ -218,6 +268,9 @@ export default function Page() {
   const manualItemBarcodeRef = useRef<HTMLInputElement>(null);
   const barcodeBufferRef = useRef<string>("");
   const barcodeTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const lastScanRef = useRef(0);
+  /** The focused button was reached with Tab, so Enter presses it. */
+  const reachedByTabRef = useRef(false);
   const searchIndex = useMemo(
     () => (products ? buildSearchIndex(products) : []),
     [products],
@@ -252,16 +305,10 @@ export default function Page() {
         return;
       }
 
-      // Ignore if user is typing in an input/textarea
-      const target = e.target as HTMLElement;
-      const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
-      const isBarcodeInput = target === barcodeInputRef.current;
-      
-      // If barcode input is focused, let it handle its own input naturally
-      // Otherwise, if any other input is focused, ignore
-      if (isInput) {
-        return;
-      }
+      // The barcode input handles its own keys.
+      if (isTyping(e.target)) return;
+      // Space still ticks a checkbox.
+      if (e.key === ' ' && e.target instanceof HTMLInputElement) return;
 
       // Handle Enter key - trigger scan
       if (e.key === 'Enter' && barcodeBufferRef.current.length > 0) {
@@ -269,6 +316,7 @@ export default function Page() {
         const barcode = barcodeBufferRef.current;
         barcodeBufferRef.current = "";
         setBarcodeInput("");
+        lastScanRef.current = Date.now();
         handleBarcodeScan(barcode);
         return;
       }
@@ -287,23 +335,34 @@ export default function Page() {
           clearTimeout(barcodeTimerRef.current);
         }
         barcodeTimerRef.current = setTimeout(() => {
+          const typed = barcodeBufferRef.current;
           barcodeBufferRef.current = "";
           setBarcodeInput("");
+          // An S with nothing right after it was pressed by a person. In a
+          // scanned code more characters follow at once.
+          if (typed.toLowerCase() === "s" && !somethingIsOpen()) {
+            reachedByTabRef.current = false;
+            setShowProductSearch(true);
+          }
         }, 100);
       }
     };
 
     document.addEventListener('keydown', handleKeyDown);
-    
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      if (barcodeTimerRef.current) {
-        clearTimeout(barcodeTimerRef.current);
-      }
-    };
+    return () => document.removeEventListener('keydown', handleKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showQuantityDialog, showCashDialog, showPaymentDialog, showManualItemDialog,
-      showReceiptDialog, showProductSelectionDialog, showVoidPinDialog, products]);
+      showReceiptDialog, showProductSelectionDialog, showVoidPinDialog,
+      showRegisterCustomerDialog, products]);
+
+  // Not with the listener above, which is replaced when products are synced. A
+  // key pressed at that moment would stay behind and spoil the next scan.
+  useEffect(
+    () => () => {
+      if (barcodeTimerRef.current) clearTimeout(barcodeTimerRef.current);
+    },
+    [],
+  );
 
   // Keyboard support for the void PIN numpad dialog
   useEffect(() => {
@@ -965,6 +1024,51 @@ export default function Page() {
     }
   };
 
+  const canPay = orderItems.length > 0 && !isProcessing && remainingCredit === 0;
+  /** What Enter opens. Cash, until another one is chosen for this sale. */
+  const nextPayment = selectedPaymentMethod ?? PaymentMethod.CASH;
+
+  // Paying without the mouse: ↑ ↓ choose the method and Enter opens it.
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") {
+        reachedByTabRef.current = !somethingIsOpen();
+        return;
+      }
+      // Already used, such as the Enter that just added a product or a scan. The
+      // listeners do not run in a fixed order, so a scan may still be waiting.
+      if (e.defaultPrevented || barcodeBufferRef.current) return;
+      if (!canPay || isTyping(e.target) || somethingIsOpen()) return;
+
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        // From here Enter belongs to the choice, not to the last clicked button.
+        reachedByTabRef.current = false;
+        const at = PAYMENT_METHODS.findIndex(({ method }) => method === nextPayment);
+        const step = e.key === "ArrowDown" ? 1 : PAYMENT_METHODS.length - 1;
+        setSelectedPaymentMethod(
+          PAYMENT_METHODS[(at + step) % PAYMENT_METHODS.length].method,
+        );
+      } else if (e.key === "Enter" && !reachedByTabRef.current) {
+        e.preventDefault();
+        // A held key repeats, and some scanners send Enter twice.
+        if (e.repeat || Date.now() - lastScanRef.current < 300) return;
+        handlePaymentClick(nextPayment);
+      }
+    };
+    const handlePointerDown = () => {
+      reachedByTabRef.current = false;
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canPay, nextPayment]);
+
   // Quick cash amount buttons
   const handleQuickAmount = (amount: number) => {
     setCashReceived(amount.toString());
@@ -1202,8 +1306,8 @@ export default function Page() {
         {/* Header */}
         <div className="border-b p-4">
           <div className="flex items-center justify-between gap-4">
-            <h1 className="text-2xl font-semibold">Point of Sale</h1>
-            <div className="flex items-center gap-3">
+            <h1 className="shrink-0 text-2xl font-semibold">Point of Sale</h1>
+            <div className="flex min-w-0 items-center gap-3">
               <Button
                 variant="outline"
                 onClick={() => setShowProductSearch(true)}
@@ -1211,6 +1315,7 @@ export default function Page() {
               >
                 <Search className="h-4 w-4" />
                 Search Products
+                <KeyHint>S</KeyHint>
               </Button>
               <Button
                 variant="outline"
@@ -1220,7 +1325,7 @@ export default function Page() {
                 <Plus className="h-4 w-4" />
                 Manual Item
               </Button>
-              <div className="relative">
+              <div className="relative w-64 min-w-36 shrink">
                 <svg
                   className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400"
                   fill="none"
@@ -1241,7 +1346,7 @@ export default function Page() {
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
                   onKeyDown={handleBarcodeKeyDown}
-                  className="w-64 pl-9 pr-4 py-2.5 border border-blue-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-blue-50"
+                  className="w-full pl-9 pr-4 py-2.5 border border-blue-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-blue-50"
                 />
               </div>
             </div>
@@ -1260,7 +1365,7 @@ export default function Page() {
                   <div>
                     <h3 className="text-xl font-semibold text-gray-600">No Items in Order</h3>
                     <p className="text-sm text-gray-500 mt-2">
-                      Click &quot;Search Products&quot; or scan a barcode to add items
+                      Press S to search, or scan a barcode to add items
                     </p>
                   </div>
                 </div>
@@ -1591,82 +1696,35 @@ export default function Page() {
         {/* Payment Methods at Bottom */}
         <div className="border-t bg-white shadow-sm p-6 flex-shrink-0">
           <div className="space-y-4">
-            <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
-              Payment Method
-            </h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
+                Payment Method
+              </h3>
+              {canPay && <KeyHint>↑ ↓</KeyHint>}
+            </div>
             <div className="grid grid-cols-1 gap-3">
-              <Button
-                variant="outline"
-                className={`flex h-auto items-center justify-between p-4 border-2 ${
-                  selectedPaymentMethod === PaymentMethod.CASH
-                    ? "border-green-500 bg-green-50"
-                    : "hover:border-gray-300"
-                }`}
-                onClick={() => handlePaymentClick(PaymentMethod.CASH)}
-                disabled={orderItems.length === 0 || isProcessing || remainingCredit > 0}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-green-100">
-                    <span className="font-semibold text-green-600 text-lg">₱</span>
-                  </div>
-                  <span className="font-semibold">Cash</span>
-                </div>
-                {selectedPaymentMethod === PaymentMethod.CASH && (
-                  <div className="h-5 w-5 rounded-full bg-green-500 flex items-center justify-center">
-                    <svg className="h-3 w-3 text-white" fill="currentColor" viewBox="0 0 12 12">
-                      <path d="M10 3L4.5 8.5L2 6" stroke="currentColor" strokeWidth="2" fill="none" />
-                    </svg>
-                  </div>
-                )}
-              </Button>
-              <Button
-                variant="outline"
-                className={`flex h-auto items-center justify-between p-4 border-2 ${
-                  selectedPaymentMethod === PaymentMethod.CARD
-                    ? "border-blue-500 bg-blue-50"
-                    : "hover:border-gray-300"
-                }`}
-                onClick={() => handlePaymentClick(PaymentMethod.CARD)}
-                disabled={orderItems.length === 0 || isProcessing || remainingCredit > 0}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-100">
-                    <CreditCard className="h-5 w-5 text-blue-600" />
-                  </div>
-                  <span className="font-semibold">Card</span>
-                </div>
-                {selectedPaymentMethod === PaymentMethod.CARD && (
-                  <div className="h-5 w-5 rounded-full bg-blue-500 flex items-center justify-center">
-                    <svg className="h-3 w-3 text-white" fill="currentColor" viewBox="0 0 12 12">
-                      <path d="M10 3L4.5 8.5L2 6" stroke="currentColor" strokeWidth="2" fill="none" />
-                    </svg>
-                  </div>
-                )}
-              </Button>
-              <Button
-                variant="outline"
-                className={`flex h-auto items-center justify-between p-4 border-2 ${
-                  selectedPaymentMethod === PaymentMethod.DIGITAL_WALLET
-                    ? "border-purple-500 bg-purple-50"
-                    : "hover:border-gray-300"
-                }`}
-                onClick={() => handlePaymentClick(PaymentMethod.DIGITAL_WALLET)}
-                disabled={orderItems.length === 0 || isProcessing || remainingCredit > 0}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-purple-100">
-                    <QrCode className="h-5 w-5 text-purple-600" />
-                  </div>
-                  <span className="font-semibold">E-Wallet</span>
-                </div>
-                {selectedPaymentMethod === PaymentMethod.DIGITAL_WALLET && (
-                  <div className="h-5 w-5 rounded-full bg-purple-500 flex items-center justify-center">
-                    <svg className="h-3 w-3 text-white" fill="currentColor" viewBox="0 0 12 12">
-                      <path d="M10 3L4.5 8.5L2 6" stroke="currentColor" strokeWidth="2" fill="none" />
-                    </svg>
-                  </div>
-                )}
-              </Button>
+              {PAYMENT_METHODS.map(({ method, label, icon, iconBox, chosen }) => {
+                const isNext = orderItems.length > 0 && method === nextPayment;
+                return (
+                  <Button
+                    key={method}
+                    variant="outline"
+                    className={`flex h-auto items-center justify-between p-4 border-2 ${
+                      isNext ? chosen : "hover:border-gray-300"
+                    }`}
+                    onClick={() => handlePaymentClick(method)}
+                    disabled={!canPay}
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className={`flex h-10 w-10 items-center justify-center rounded-lg ${iconBox}`}>
+                        {icon}
+                      </div>
+                      <span className="font-semibold">{label}</span>
+                    </div>
+                    {isNext && canPay && <KeyHint>Enter</KeyHint>}
+                  </Button>
+                );
+              })}
             </div>
             {orderItems.length > 0 && (
               <Button
@@ -1959,7 +2017,7 @@ export default function Page() {
                   value={cashReceived}
                   onChange={(e) => setCashReceived(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && cashAmount >= amountDue && !isProcessing) {
+                    if (e.key === "Enter" && !e.repeat && cashAmount >= amountDue && !isProcessing) {
                       e.preventDefault();
                       handleCheckout(PaymentMethod.CASH);
                     }

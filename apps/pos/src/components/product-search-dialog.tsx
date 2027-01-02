@@ -129,6 +129,11 @@ export function ProductSearchDialog({
     const ours =
       event.target === inputRef.current || event.target === event.currentTarget;
     if (paused || !ours) return;
+    // The S that opened this is still held down.
+    if (event.repeat && event.key.toLowerCase() === "s" && !searchInput) {
+      event.preventDefault();
+      return;
+    }
 
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -154,7 +159,7 @@ export function ProductSearchDialog({
           <DialogTitle>Search Products</DialogTitle>
           <DialogDescription>
             Type a name, SKU, or barcode. Use ↑ ↓ to choose a product and Enter
-            to add it.
+            to add it. Press Esc when there is nothing more to add.
           </DialogDescription>
         </DialogHeader>
         <div className="flex-1 flex flex-col space-y-4 overflow-hidden">
