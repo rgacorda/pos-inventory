@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { ProductEntity } from '../entities/product.entity';
+import { followPromoStock } from './promo';
 
 /**
  * Whole units only. Delivery and return payloads sometimes carry quantity
@@ -119,6 +120,9 @@ export async function batchStockMoves<T>(
  *
  * A change that would leave less than zero is rejected. Sales never reach
  * that point: takeSaleStock only takes what is there.
+ *
+ * Every change of stock ends up here, so this is also where a promo product
+ * is archived when its last units leave.
  */
 export async function adjustTrackedStock(
   manager: EntityManager,
@@ -157,8 +161,15 @@ export async function adjustTrackedStock(
       stockQuantity: () => `"stockQuantity" + (${units})`,
     })
     .where(whereSql, params)
+    .returning(['isPromo', 'stockQuantity'])
     .execute();
   const affected = result.affected ?? 0;
+  const [changed] = result.raw as Array<
+    Pick<ProductEntity, 'isPromo' | 'stockQuantity'>
+  >;
+  if (changed?.isPromo) {
+    await followPromoStock(manager, productId, units, changed.stockQuantity);
+  }
   if (affected === 0 && units < 0) {
     const product = await manager.findOne(ProductEntity, {
       where: organizationId

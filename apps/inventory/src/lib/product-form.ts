@@ -30,6 +30,9 @@ export interface ProductFormData {
   taxRate: string;
   stockQuantity: string;
   infiniteStock: boolean;
+  isPromo: boolean;
+  /** As YYYY-MM-DD, or empty. */
+  promoEndsOn: string;
   lowStockThreshold: string;
   barcode: string;
   status: string;
@@ -60,6 +63,8 @@ export const EMPTY_PRODUCT_FORM: ProductFormData = {
   taxRate: "0",
   stockQuantity: "",
   infiniteStock: false,
+  isPromo: false,
+  promoEndsOn: "",
   lowStockThreshold: "10",
   barcode: "",
   status: "ACTIVE",
@@ -91,6 +96,8 @@ export function productFormFrom(product: any): ProductFormData {
     taxRate: product.taxRate?.toString() || "0",
     stockQuantity: product.infiniteStock ? "" : product.stockQuantity?.toString() || "",
     infiniteStock: Boolean(product.infiniteStock),
+    isPromo: Boolean(product.isPromo),
+    promoEndsOn: product.promoEndsOn || "",
     lowStockThreshold: product.lowStockThreshold?.toString() || "10",
     barcode: product.barcode || "",
     status: product.status || "ACTIVE",
@@ -137,6 +144,8 @@ export function productPayload(
     convenienceMarkupPercentage: formData.convenienceMarkupPercentage ? parseFloat(formData.convenienceMarkupPercentage) : null,
     convenienceMarkup: formData.convenienceMarkup ? parseFloat(formData.convenienceMarkup) : 0,
     taxRate: parseFloat(formData.taxRate),
+    isPromo: formData.isPromo,
+    promoEndsOn: (formData.isPromo && formData.promoEndsOn) || null,
     lowStockThreshold: formData.lowStockThreshold === "" ? null : parseInt(formData.lowStockThreshold, 10),
   };
   if (canEditStock) {

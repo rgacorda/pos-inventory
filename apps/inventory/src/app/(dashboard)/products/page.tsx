@@ -85,6 +85,7 @@ import { cn } from "@/lib/utils";
 import { CreateSupplierDialog } from "@/components/create-supplier-dialog";
 import { TierMarkupSection } from "@/components/pricing/tier-markup-section";
 import { ProductFormDialog } from "@/components/product-form-dialog";
+import { PromoBadge, PromoFields } from "@/components/promo-fields";
 import {
   bundleLabel,
   formatStockQuantity,
@@ -615,6 +616,7 @@ export default function ProductsPage() {
                       {isColumnVisible('name') && (
                         <TableCell className="font-medium">
                           {product.name}
+                          <PromoBadge product={product} />
                           {visibleEditHistory(
                             product.editHistory,
                             product.editHistoryDismissedAt,
@@ -1165,6 +1167,10 @@ export default function ProductsPage() {
                     </div>
                   </div>
                 )}
+                <PromoFields
+                  form={formData}
+                  onChange={(fields) => setFormData({ ...formData, ...fields })}
+                />
 
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">

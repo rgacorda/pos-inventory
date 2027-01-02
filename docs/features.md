@@ -44,7 +44,7 @@ The four-digit PIN is asked before removing an item, clearing the order, adding 
 
 ### Stock
 
-- **Products:** add, edit, and archive. A product can also have unlimited stock, which is never counted.
+- **Products:** add, edit, and archive. A product can also have unlimited stock, which is never counted, or be a temporary [promo product](#promo-products).
 - **Price & Margin:** prices, margins, and markups of every product.
   - New prices can be saved one product at a time or all at once. All of them are saved, or none.
   - Admins can change many prices together, with a preview first.
@@ -67,6 +67,17 @@ A product has one pack and one half-pack. Other sizes that the store puts togeth
 
 Stock is always counted in pieces. Receiving a delivery and counting stock use packs and half-packs, not bundles.
 
+#### Promo products
+
+For something sold only for a while, tick **Promo product** on the product form. It is archived automatically when the first of these happens:
+
+- **Its stock runs out.** The last pieces were sold, sent back to the supplier, or counted as gone. If a sale is then voided, the pieces are back and so is the product. A new promo product can wait at 0 for its first delivery, and it also stays while a saved count says there is more on the shelf.
+- **Its last day is over.** The date is optional. The product is still sold on that day, and is archived within a minute after midnight. A register that is offline stops offering it at midnight too. With unlimited stock the date is required.
+
+Products shows **Promo** next to the name, with the last day. Review → Archive shows **Promo sold out** or **Promo ended**, and the pieces left. An admin can restore it there. If its last day is over, that date is removed, and a new one can be set on the product.
+
+Promo products are not listed in Duplicates, because they are often a second entry of a regular product.
+
 ### Sales
 
 - **Orders:** every sale, with its details and a receipt reprint. Managers and admins can void or exchange a sale.
@@ -84,7 +95,7 @@ Stock is always counted in pieces. Receiving a delivery and counting stock use p
 | Problems | Products priced below cost, products sold without any markup, and sales that brought in less than their cost |
 | Duplicates | Products that may have been entered twice |
 | Edited | Products and deliveries that somebody changed. A product opens over the list, a delivery on its own page |
-| Archive | Archived products, deliveries, and returns, to restore or delete |
+| Archive | Archived products, deliveries, and returns, to restore or delete. Promo products that are over are here too |
 
 Managers only see Shortages.
 

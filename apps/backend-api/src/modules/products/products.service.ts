@@ -21,6 +21,7 @@ import {
 } from '@pos/shared-utils';
 import { requireOrganizationId } from '../../common/organization-scope';
 import { recordPriceChanges } from '../../common/price-history';
+import { preparePromo, promoIsOver } from '../../common/promo';
 import { lockProduct } from '../../common/sale-stock';
 
 @Injectable()
@@ -96,6 +97,7 @@ export class ProductsService {
     this.assertSellable(createProductDto);
 
     const product = this.productsRepository.create(createProductDto);
+    preparePromo(product);
     return this.productsRepository.save(product);
   }
 
@@ -213,6 +215,7 @@ export class ProductsService {
 
       this.computePackPrices(locked);
       this.assertSellable(locked);
+      preparePromo(locked, before.promoEndsOn);
       await this.recordProductEdits(locked, before, requestingUser);
       await recordPriceChanges(manager, before, locked, {
         method: 'PRODUCT_FORM',
@@ -273,6 +276,11 @@ export class ProductsService {
       locked.deletedAt = null;
       locked.deletedByUserId = null;
       locked.deletedByName = null;
+      // With a last day in the past it would be archived again at once.
+      if (promoIsOver(locked.promoEndsOn)) {
+        locked.promoEndsOn = null;
+        if (locked.infiniteStock) locked.isPromo = false;
+      }
     });
     return this.findOne(id, requestingUser);
   }
@@ -404,6 +412,8 @@ export class ProductsService {
       price: product.price,
       stockQuantity: product.stockQuantity,
       infiniteStock: Boolean(product.infiniteStock),
+      isPromo: Boolean(product.isPromo),
+      promoEndsOn: product.promoEndsOn ?? null,
       packQuantity: product.packQuantity,
       packPrice: product.packPrice,
       packMarkupPercentage: product.packMarkupPercentage,
@@ -454,6 +464,7 @@ export class ProductsService {
       before.infiniteStock ? 'Unlimited' : this.displayInt(before.stockQuantity),
       product.infiniteStock ? 'Unlimited' : this.displayInt(product.stockQuantity),
     );
+    track('Promo', this.displayPromo(before), this.displayPromo(product));
     track('Pack quantity', this.displayInt(before.packQuantity), this.displayInt(product.packQuantity));
     track('Pack markup %', this.displayPercent(before.packMarkupPercentage), this.displayPercent(product.packMarkupPercentage));
     track('Pack fixed markup', this.displayMoney(before.packMarkupFixed), this.displayMoney(product.packMarkupFixed));
@@ -554,6 +565,18 @@ export class ProductsService {
     const amount = Number(value);
     if (!Number.isFinite(amount)) return '—';
     return `${amount}%`;
+  }
+
+  private displayPromo(
+    product: Pick<ProductEntity, 'isPromo' | 'promoEndsOn'>,
+  ) {
+    if (!product.isPromo) return 'No';
+    if (!product.promoEndsOn) return 'Until sold out';
+    const lastDay = new Date(product.promoEndsOn).toLocaleDateString('en-US', {
+      dateStyle: 'medium',
+      timeZone: 'UTC',
+    });
+    return `Until ${lastDay} or sold out`;
   }
 
   private displayInt(value: unknown) {

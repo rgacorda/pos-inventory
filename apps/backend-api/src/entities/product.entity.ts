@@ -97,6 +97,17 @@ export class ProductEntity {
   @Column({ type: 'boolean', default: false })
   infiniteStock: boolean;
 
+  /**
+   * A temporary product. It is archived by itself when its stock runs out or
+   * its last day has passed, whichever is first. See common/promo.ts.
+   */
+  @Column({ type: 'boolean', default: false })
+  isPromo: boolean;
+
+  /** Last day of the promo in the store's time zone, as YYYY-MM-DD. */
+  @Column({ type: 'date', nullable: true })
+  promoEndsOn: string | null;
+
   @Column({ type: 'int', nullable: true })
   lowStockThreshold: number;
 

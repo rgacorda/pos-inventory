@@ -8,6 +8,8 @@ import {
   IsOptional,
   IsInt,
   IsBoolean,
+  IsISO8601,
+  Matches,
   Max,
   Min,
   IsUUID,
@@ -151,6 +153,17 @@ export class CreateProductDto {
   @IsBoolean()
   @IsOptional()
   infiniteStock?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  isPromo?: boolean;
+
+  /** Last day of the promo. */
+  @Transform(({ value }) => (value === '' ? null : value))
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsISO8601({ strict: true })
+  @IsOptional()
+  promoEndsOn?: string | null;
 
   @IsInt()
   @Min(0)
@@ -326,6 +339,17 @@ export class UpdateProductDto {
   @IsBoolean()
   @IsOptional()
   infiniteStock?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  isPromo?: boolean;
+
+  /** Last day of the promo. */
+  @Transform(({ value }) => (value === '' ? null : value))
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsISO8601({ strict: true })
+  @IsOptional()
+  promoEndsOn?: string | null;
 
   @IsInt()
   @Min(0)

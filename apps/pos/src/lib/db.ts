@@ -59,6 +59,8 @@ export interface LocalPayment extends Omit<
 
 export interface LocalProduct extends Product {
   lastSyncedAt: Date;
+  /** When a promo ends, by the server's calendar. */
+  promoEndsAt?: string;
 }
 
 export interface SyncMetadata {
@@ -523,8 +525,15 @@ export const dbHelpers = {
   },
 
   // Products cached from inventory. Archived products are removed during sync.
+  // A promo that is over is left out here, since an offline register only
+  // hears that it was archived once it is back online.
   async getActiveProducts() {
-    return db.products.toArray();
+    const now = Date.now();
+    return db.products
+      .filter(
+        ({ promoEndsAt }) => !promoEndsAt || Date.parse(promoEndsAt) >= now,
+      )
+      .toArray();
   },
 
   async findProductsByBarcode(barcode: string) {

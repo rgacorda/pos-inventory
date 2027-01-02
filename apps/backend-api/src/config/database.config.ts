@@ -9,6 +9,7 @@ import { StockMoved1798243200000 } from '../migrations/1798243200000-stock-moved
 import { ProductDuplicates1798588800000 } from '../migrations/1798588800000-product-duplicates';
 import { ProductDuplicatesKept1798675200000 } from '../migrations/1798675200000-product-duplicates-kept';
 import { ProductBundles1798761600000 } from '../migrations/1798761600000-product-bundles';
+import { PromoProducts1798848000000 } from '../migrations/1798848000000-promo-products';
 import { ClientRequestIds1797897700000 } from '../migrations/1797897700000-client-request-ids';
 
 export default registerAs(
@@ -29,6 +30,7 @@ export default registerAs(
       ProductDuplicates1798588800000,
       ProductDuplicatesKept1798675200000,
       ProductBundles1798761600000,
+      PromoProducts1798848000000,
     ],
     migrationsRun: true,
     synchronize:

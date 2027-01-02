@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, dbHelpers } from '@/lib/db';
 
@@ -12,8 +13,32 @@ export function usePendingSyncCount() {
   return count ?? 0;
 }
 
+// setTimeout fires at once for anything longer than this.
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
 export function useProducts() {
-  return useLiveQuery(() => dbHelpers.getActiveProducts(), []);
+  const [promoChecks, setPromoChecks] = useState(0);
+  const products = useLiveQuery(
+    () => dbHelpers.getActiveProducts(),
+    [promoChecks],
+  );
+
+  // The list is only read again when products change. A promo ends without
+  // that, so the next one to end sets the time to look again.
+  useEffect(() => {
+    const ends = (products ?? []).flatMap(({ promoEndsAt }) =>
+      promoEndsAt ? [Date.parse(promoEndsAt)] : [],
+    );
+    if (ends.length === 0) return;
+    const wait = Math.max(0, Math.min(...ends) - Date.now()) + 1000;
+    const timer = setTimeout(
+      () => setPromoChecks((checks) => checks + 1),
+      Math.min(wait, LONGEST_TIMER_MS),
+    );
+    return () => clearTimeout(timer);
+  }, [products, promoChecks]);
+
+  return products;
 }
 
 export function useProductSearch(query: string) {

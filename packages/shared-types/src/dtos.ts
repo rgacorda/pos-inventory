@@ -181,6 +181,8 @@ export interface ProductDto {
   stockQuantity: number;
   /** When true, the product has no tracked quantity. */
   infiniteStock?: boolean;
+  /** When a promo ends. Registers stop selling it then, also while offline. */
+  promoEndsAt?: string;
 }
 
 /**

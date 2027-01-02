@@ -1106,6 +1106,7 @@ export class SyncService {
       'product.status',
       'product.stockQuantity',
       'product.infiniteStock',
+      'product.promoEndsOn',
       'product.deletedAt',
     ]);
 

@@ -1,5 +1,6 @@
 import { ProductBundle, ProductDto } from '@pos/shared-types';
 import { soldBundles } from '@pos/shared-utils';
+import { promoEndsAt } from '../common/promo';
 
 export type CatalogSyncMode = 'unchanged' | 'changes' | 'full';
 
@@ -28,6 +29,7 @@ export interface CatalogRow {
   status?: string | null;
   stockQuantity?: unknown;
   infiniteStock?: boolean | null;
+  promoEndsOn?: string | null;
   deletedAt?: Date | string | null;
 }
 
@@ -132,6 +134,7 @@ export function toCatalogProduct(row: CatalogRow): ProductDto | null {
     status: row.status || 'ACTIVE',
     stockQuantity: finiteInteger(row.stockQuantity),
     infiniteStock: row.infiniteStock === true,
+    promoEndsAt: promoEndsAt(row.promoEndsOn),
   };
 }
 

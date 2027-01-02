@@ -14,7 +14,7 @@ docker compose exec -T postgres psql -U pos_user -d pos_db -c "SELECT name FROM 
 
 | The list | What to do |
 | --- | --- |
-| has `ProductBundles1798761600000` | Follow all steps, but skip the two commands with `migration-production-update.sql` |
+| has `PromoProducts1798848000000` | Follow all steps, but skip the two commands with `migration-production-update.sql` |
 | does not have it, or the table does not exist | Follow all steps |
 
 Always make the backup, and always update the backend before the other apps.

@@ -20,6 +20,7 @@ Good to know:
 - The products in a delivery or a return are stored in the row itself, as JSON.
 - `inventory_transactions` is not used by any code. Stock changes are found in the sales, deliveries, returns, counts, and shortages themselves.
 - `products.stockQuantity` can never go below zero.
+- A promo product is archived by the backend, in [promo.ts](../apps/backend-api/src/common/promo.ts) when its stock reaches 0 and in [promo-scheduler.service.ts](../apps/backend-api/src/modules/products/promo-scheduler.service.ts) when its last day has passed.
 
 ## What deleting does
 

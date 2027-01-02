@@ -55,6 +55,8 @@ export class ProductDuplicatesService {
         ])
         .where('product.organizationId = :organizationId', { organizationId })
         .andWhere('product.deletedAt IS NULL')
+        // A promo is often a second, temporary entry of a regular product.
+        .andWhere('product.isPromo = false')
         .getMany(),
       this.dismissals.find({
         where: { organizationId },

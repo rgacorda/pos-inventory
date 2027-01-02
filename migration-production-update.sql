@@ -2,7 +2,7 @@
 --
 -- It works from the version of 10 December 2026 (d110534) and every one after it,
 -- also if migration-stock-and-pricing.sql or an earlier copy of this file was
--- already run. It adds tables and columns, up to product bundles (by 6, 8, 12).
+-- already run. It adds tables and columns, up to promo products.
 -- No table, column, or row is deleted. Only stock below zero is changed:
 -- it becomes 0, the old quantities are kept in "stock_negative_resets", and a
 -- count still waiting for such a product keeps the same difference.
@@ -225,6 +225,10 @@ ALTER TABLE "product_duplicate_dismissals" ADD COLUMN IF NOT EXISTS "keepTogethe
 -- 9. Product bundles. Every product starts with none, so no price changes.
 ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "bundles" jsonb NOT NULL DEFAULT '[]';
 
+-- 10. Promo products. No product is one yet, so none is archived by this.
+ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "isPromo" boolean NOT NULL DEFAULT false;
+ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "promoEndsOn" date;
+
 -- Tell the backend these are done.
 CREATE TABLE IF NOT EXISTS "migrations" (
   "id" SERIAL NOT NULL,
@@ -244,7 +248,8 @@ FROM (VALUES
   (1798243200000, 'StockMoved1798243200000'),
   (1798588800000, 'ProductDuplicates1798588800000'),
   (1798675200000, 'ProductDuplicatesKept1798675200000'),
-  (1798761600000, 'ProductBundles1798761600000')
+  (1798761600000, 'ProductBundles1798761600000'),
+  (1798848000000, 'PromoProducts1798848000000')
 ) AS v(ts, name)
 WHERE NOT EXISTS (SELECT 1 FROM "migrations" m WHERE m."name" = v.name)
 ORDER BY v.ts;

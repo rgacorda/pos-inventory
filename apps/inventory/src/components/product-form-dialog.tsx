@@ -10,6 +10,7 @@ import {
 } from "@pos/shared-utils";
 import { CreateSupplierDialog } from "@/components/create-supplier-dialog";
 import { TierMarkupSection } from "@/components/pricing/tier-markup-section";
+import { PromoFields } from "@/components/promo-fields";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -466,6 +467,11 @@ function ProductForm({
                 </div>
               </div>
             )}
+            <PromoFields
+              idPrefix="edit-"
+              form={form}
+              onChange={(fields) => setForm({ ...form, ...fields })}
+            />
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">

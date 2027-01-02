@@ -57,6 +57,7 @@ interface ArchivedProduct {
   sku: string;
   stockQuantity: number;
   infiniteStock?: boolean;
+  promoEndsOn?: string | null;
   deletedAt?: string | null;
   deletedByName?: string | null;
 }
@@ -157,10 +158,21 @@ export function ArchivePanel() {
   async function restore(kind: ArchiveKind, id: string) {
     try {
       setBusyId(id);
-      if (kind === "product") await apiClient.restoreProduct(id);
+      let description: string | undefined;
+      if (kind === "product") {
+        const before = products.find((product) => product.id === id);
+        const restored = await apiClient.restoreProduct(id);
+        if (before?.promoEndsOn && !restored.promoEndsOn) {
+          description =
+            "Its promo is over, so the last day was removed. Edit the product to set a new one.";
+        }
+      }
       if (kind === "delivery") await apiClient.restoreInventoryDelivery(id);
       if (kind === "return") await apiClient.restoreInventoryReturn(id);
-      showSuccessToast("Restored");
+      showSuccessToast("Restored", {
+        description,
+        duration: description ? 8000 : undefined,
+      });
       await loadArchive(true);
     } catch (error) {
       showErrorFromException(error, "Failed to restore");
@@ -295,7 +307,8 @@ export function ArchivePanel() {
           <CardTitle>Archive</CardTitle>
           <CardDescription>
             Archived products, deliveries, and returns stay here with the name
-            of the person who archived them. Restore puts a record back.
+            of the person who archived them. Promo products that sold out or
+            ended are here too. Restore puts a record back.
             Permanent delete removes it for good. Restore all and Delete all
             cover every record in this archive.
           </CardDescription>

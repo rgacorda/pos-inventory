@@ -57,6 +57,10 @@ export interface Product extends BaseEntity {
   /** When true, the product has no tracked quantity. */
   infiniteStock?: boolean;
   lowStockThreshold?: number;
+  /** Sold for a while only, then archived by itself. */
+  isPromo?: boolean;
+  /** Last day of the promo, as YYYY-MM-DD. Without one it ends when sold out. */
+  promoEndsOn?: string | null;
   barcode?: string;
   imageUrl?: string;
   status: ProductStatus;
