@@ -85,7 +85,7 @@ import { cn } from "@/lib/utils";
 import { CreateSupplierDialog } from "@/components/create-supplier-dialog";
 import { TierMarkupSection } from "@/components/pricing/tier-markup-section";
 import { ProductFormDialog } from "@/components/product-form-dialog";
-import { PromoBadge, PromoFields } from "@/components/promo-fields";
+import { PromoBadge, PromoLastDay } from "@/components/promo-fields";
 import {
   bundleLabel,
   formatStockQuantity,
@@ -230,8 +230,9 @@ export default function ProductsPage() {
     setFormData(EMPTY_PRODUCT_FORM);
   };
 
-  const handleAddProduct = () => {
-    resetForm();
+  const handleAddProduct = (isPromo: boolean) => {
+    setPriceManual(TRACK_COST);
+    setFormData({ ...EMPTY_PRODUCT_FORM, isPromo });
     setShowAddDialog(true);
   };
 
@@ -406,10 +407,16 @@ export default function ProductsPage() {
                 View and manage all products in your store
               </CardDescription>
             </div>
-            <Button onClick={handleAddProduct}>
-              <Plus className="mr-2 h-4 w-4" />
-              Add Product
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={() => handleAddProduct(true)}>
+                <Plus className="mr-2 h-4 w-4" />
+                Add Promo Product
+              </Button>
+              <Button onClick={() => handleAddProduct(false)}>
+                <Plus className="mr-2 h-4 w-4" />
+                Add Product
+              </Button>
+            </div>
           </div>
           <div className="flex items-center gap-4 pt-4">
             <div className="relative flex-1">
@@ -872,9 +879,13 @@ export default function ProductsPage() {
         {showAddDialog && (
           <DialogContent className="!max-w-4xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Add New Product</DialogTitle>
+              <DialogTitle>
+                {formData.isPromo ? "Add Promo Product" : "Add New Product"}
+              </DialogTitle>
               <DialogDescription>
-                Add a new product to your inventory
+                {formData.isPromo
+                  ? "Sold for a while only. It is archived automatically when its stock runs out or its last day is over."
+                  : "Add a new product to your inventory"}
               </DialogDescription>
             </DialogHeader>
             <form onSubmit={handleSubmitAdd}>
@@ -926,6 +937,15 @@ export default function ProductsPage() {
                     required
                   />
                 </div>
+
+                {formData.isPromo && (
+                  <PromoLastDay
+                    form={formData}
+                    onChange={(fields) =>
+                      setFormData({ ...formData, ...fields })
+                    }
+                  />
+                )}
 
                 <div className="space-y-2">
                   <Label htmlFor="description">Description</Label>
@@ -1167,10 +1187,6 @@ export default function ProductsPage() {
                     </div>
                   </div>
                 )}
-                <PromoFields
-                  form={formData}
-                  onChange={(fields) => setFormData({ ...formData, ...fields })}
-                />
 
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
@@ -1226,7 +1242,11 @@ export default function ProductsPage() {
                   Cancel
                 </Button>
                 <Button type="submit" disabled={isSaving || !!pricingError}>
-                  {isSaving ? "Adding..." : "Add Product"}
+                  {isSaving
+                    ? "Adding..."
+                    : formData.isPromo
+                      ? "Add Promo Product"
+                      : "Add Product"}
                 </Button>
               </DialogFooter>
             </form>

@@ -10,18 +10,49 @@ type PromoFormData = Pick<
   "isPromo" | "promoEndsOn" | "infiniteStock"
 >;
 
-/** Makes a product temporary. The server archives it when the promo is over. */
+interface PromoFieldsProps {
+  idPrefix?: string;
+  form: PromoFormData;
+  onChange: (fields: Partial<PromoFormData>) => void;
+}
+
+/** When a promo product ends, besides when it is sold out. */
+export function PromoLastDay({
+  idPrefix = "",
+  form,
+  onChange,
+}: PromoFieldsProps) {
+  const id = `${idPrefix}promoEndsOn`;
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>
+        Last day of the promo{form.infiniteStock ? " *" : " (optional)"}
+      </Label>
+      <Input
+        id={id}
+        type="date"
+        className="w-48"
+        min={format(new Date(), "yyyy-MM-dd")}
+        value={form.promoEndsOn}
+        onChange={(e) => onChange({ promoEndsOn: e.target.value })}
+        required={form.infiniteStock}
+      />
+      <p className="text-xs text-muted-foreground">
+        {form.infiniteStock
+          ? "Unlimited stock never runs out, so the promo needs a last day."
+          : "It is still sold on this day. Leave it empty to sell until the stock runs out."}
+      </p>
+    </div>
+  );
+}
+
+/** Turns a saved product into a promo, or back into a regular product. */
 export function PromoFields({
   idPrefix = "",
   form,
   onChange,
-}: {
-  idPrefix?: string;
-  form: PromoFormData;
-  onChange: (fields: Partial<PromoFormData>) => void;
-}) {
+}: PromoFieldsProps) {
   const promoId = `${idPrefix}isPromo`;
-  const lastDayId = `${idPrefix}promoEndsOn`;
   return (
     <div className="space-y-3">
       <div className="flex items-start gap-2">
@@ -39,24 +70,8 @@ export function PromoFields({
         </div>
       </div>
       {form.isPromo && (
-        <div className="space-y-2 pl-6">
-          <Label htmlFor={lastDayId}>
-            Last day of the promo{form.infiniteStock ? " *" : " (optional)"}
-          </Label>
-          <Input
-            id={lastDayId}
-            type="date"
-            className="w-48"
-            min={format(new Date(), "yyyy-MM-dd")}
-            value={form.promoEndsOn}
-            onChange={(e) => onChange({ promoEndsOn: e.target.value })}
-            required={form.infiniteStock}
-          />
-          <p className="text-xs text-muted-foreground">
-            {form.infiniteStock
-              ? "Unlimited stock never runs out, so the promo needs a last day."
-              : "It is still sold on this day. Leave it empty to sell until the stock runs out."}
-          </p>
+        <div className="pl-6">
+          <PromoLastDay idPrefix={idPrefix} form={form} onChange={onChange} />
         </div>
       )}
     </div>

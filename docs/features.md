@@ -69,7 +69,7 @@ Stock is always counted in pieces. Receiving a delivery and counting stock use p
 
 #### Promo products
 
-For something sold only for a while, tick **Promo product** on the product form. It is archived automatically when the first of these happens:
+For something sold only for a while, use the **Add Promo Product** button in Products. A product you already have becomes a promo, or a regular product again, with the **Promo product** tick box in its edit form. A promo is archived automatically when the first of these happens:
 
 - **Its stock runs out.** The last pieces were sold, sent back to the supplier, or counted as gone. If a sale is then voided, the pieces are back and so is the product. A new promo product can wait at 0 for its first delivery, and it also stays while a saved count says there is more on the shelf.
 - **Its last day is over.** The date is optional. The product is still sold on that day, and is archived within a minute after midnight. A register that is offline stops offering it at midnight too. With unlimited stock the date is required.
